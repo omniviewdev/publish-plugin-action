@@ -3,10 +3,6 @@ name: Build and Publish Plugin
 on:
   workflow_call:
     inputs:
-      go-version:
-        description: 'Go version'
-        default: '1.23'
-        type: string
       pnpm-version:
         description: 'pnpm version'
         default: '10'
@@ -23,10 +19,6 @@ on:
         description: 'Root of plugin repo'
         default: '.'
         type: string
-      go-entry:
-        description: 'Go build entry point'
-        default: './pkg'
-        type: string
       ui-path:
         description: 'UI directory (empty = no UI)'
         default: './ui'
@@ -36,7 +28,7 @@ on:
         default: 'darwin_arm64,darwin_amd64,linux_amd64,linux_arm64,windows_amd64'
         type: string
       api-url:
-        description: 'Marketplace API URL'
+        description: 'Registry API URL'
         default: 'https://mkt.omniview.dev'
         type: string
       publisher-slug:
@@ -48,7 +40,7 @@ on:
         required: true
         type: string
       min-ide-version:
-        description: 'Minimum compatible Omniview version, inclusive (e.g., 0.11.0). Requires marketplace support for min_ide_version; empty preserves legacy behavior.'
+        description: 'Minimum compatible Omniview version, inclusive (e.g., 0.11.0). Requires registry support for min_ide_version; empty preserves legacy behavior.'
         default: ''
         type: string
     secrets:
@@ -67,7 +59,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ inputs.plugin-path }}/go.mod
 
       - name: Setup pnpm
         if: inputs.ui-path != ''
@@ -78,8 +70,11 @@ jobs:
       - name: Resolve UI path
         if: inputs.ui-path != ''
         id: ui
+        env:
+          PLUGIN_PATH: ${{ inputs.plugin-path }}
+          UI_PATH: ${{ inputs.ui-path }}
         run: |
-          RAW="${{ inputs.plugin-path }}/${{ inputs.ui-path }}"
+          RAW="${PLUGIN_PATH}/${UI_PATH}"
           # Normalize ././ → ./
           CLEAN=$(echo "$RAW" | sed 's|^\./\./|./|')
           echo "dir=${CLEAN}" >> "$GITHUB_OUTPUT"
@@ -101,14 +96,17 @@ jobs:
 
       - name: Strip version prefix
         id: version
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ inputs.version }}"
           echo "clean=${VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Cross-compile Go binaries (parallel)
         working-directory: ${{ inputs.plugin-path }}
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
         run: |
-          IFS=',' read -ra ARCHS <<< "${{ inputs.architectures }}"
+          IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
           pids=()
           for target in "${ARCHS[@]}"; do
             os="${target%%_*}"
@@ -124,7 +122,7 @@ jobs:
             GOOS="${os}" GOARCH="${arch}" CGO_ENABLED=0 \
               go build -trimpath -ldflags="-s -w" \
               -o "dist/${target}/bin/plugin${ext}" \
-              ${{ inputs.go-entry }} &
+              ./pkg &
             pids+=($!)
           done
 
@@ -136,28 +134,32 @@ jobs:
 
       - name: Package artifacts
         working-directory: ${{ inputs.plugin-path }}
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+          PLUGIN_ID: ${{ inputs.plugin-id }}
+          UI_PATH: ${{ inputs.ui-path }}
         run: |
           mkdir -p artifacts
-          IFS=',' read -ra ARCHS <<< "${{ inputs.architectures }}"
+          IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
           for target in "${ARCHS[@]}"; do
             # Copy plugin.yaml
             cp plugin.yaml "dist/${target}/"
 
             # Copy UI build output if it exists
-            if [ -d "${{ inputs.ui-path }}/dist/assets" ]; then
+            if [ -d "${UI_PATH}/dist/assets" ]; then
               mkdir -p "dist/${target}/assets"
-              cp -r "${{ inputs.ui-path }}/dist/assets/"* "dist/${target}/assets/"
+              cp -r "${UI_PATH}/dist/assets/"* "dist/${target}/assets/"
             fi
 
             # Create tarball
-            tar czf "artifacts/${{ inputs.plugin-id }}-${target}.tar.gz" \
+            tar czf "artifacts/${PLUGIN_ID}-${target}.tar.gz" \
               -C "dist/${target}" .
           done
 
           echo "Artifacts created:"
           ls -la artifacts/
 
-      - name: Submit to Marketplace
+      - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@46937e6bdf076c997b76fb01fc7770c7074d9d9c # v1.3.0
         with:
           api-key: ${{ secrets.api-key }}
