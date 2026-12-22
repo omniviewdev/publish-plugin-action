@@ -35,7 +35,7 @@ for (const envelope of [false, true]) {
   test(`persists requested minimum with ${envelope ? 'wrapped' : 'plain'} response`, async () => {
     const submission = { id: 'submission-1', min_ide_version: '0.11.0' };
     await withMarketplace(envelope ? { data: submission } : submission, async (api, requests) => {
-      assert.deepEqual(await api.createSubmission('publisher', 'plugin', '0.9.0', '0.11.0'), submission);
+      assert.deepEqual(await api.createSubmission({ publisherSlug: 'publisher', pluginId: 'plugin', version: '0.9.0', minIdeVersion: '0.11.0' }), submission);
       assert.deepEqual(requests, [{
         path: '/v1/publishers/publisher/submissions',
         body: { plugin_id: 'plugin', version: '0.9.0', min_ide_version: '0.11.0' },
@@ -47,7 +47,7 @@ for (const envelope of [false, true]) {
 for (const minimum of [undefined, '']) {
   test(`legacy caller ${minimum === undefined ? 'omits' : 'leaves empty'} minimum`, async () => {
     await withMarketplace({ id: 'legacy' }, async (api, requests) => {
-      assert.deepEqual(await api.createSubmission('publisher', 'plugin', '0.9.0', minimum), { id: 'legacy' });
+      assert.deepEqual(await api.createSubmission({ publisherSlug: 'publisher', pluginId: 'plugin', version: '0.9.0', minIdeVersion: minimum }), { id: 'legacy' });
       assert.deepEqual(requests[0].body, { plugin_id: 'plugin', version: '0.9.0' });
     });
   });
@@ -57,7 +57,7 @@ for (const persisted of [undefined, null, '', '0.10.0']) {
   test(`rejects dropped or changed minimum: ${String(persisted)}`, async () => {
     await withMarketplace({ data: { id: 'unsafe', min_ide_version: persisted } }, async (api, requests) => {
       await assert.rejects(async () => {
-        const submission = await api.createSubmission('publisher', 'plugin', '0.9.0', '0.11.0');
+        const submission = await api.createSubmission({ publisherSlug: 'publisher', pluginId: 'plugin', version: '0.9.0', minIdeVersion: '0.11.0' });
         await api.initMultipart(submission.id, 'linux_amd64', 1);
         await api.submitForReview(submission.id);
       }, /did not persist the requested min-ide-version; publishing stopped before artifact upload/);
@@ -69,7 +69,7 @@ for (const persisted of [undefined, null, '', '0.10.0']) {
 test('preserves API validation errors', async () => {
   await withMarketplace({ error: 'invalid min_ide_version' }, async (api) => {
     await assert.rejects(
-      api.createSubmission('publisher', 'plugin', '0.9.0', 'invalid'),
+      api.createSubmission({ publisherSlug: 'publisher', pluginId: 'plugin', version: '0.9.0', minIdeVersion: 'invalid' }),
       /API error 400: invalid min_ide_version/
     );
   }, 400);
@@ -77,7 +77,7 @@ test('preserves API validation errors', async () => {
 
 test('includes a non-empty release channel', async () => {
   await withMarketplace({ id: 'feature' }, async (api, requests) => {
-    await api.createSubmission('publisher', 'plugin', '0.9.1-feature-abc.7.1', '', 'feature-abc');
+    await api.createSubmission({ publisherSlug: 'publisher', pluginId: 'plugin', version: '0.9.1-feature-abc.7.1', minIdeVersion: '', channel: 'feature-abc' });
     assert.deepEqual(requests[0].body, {
       plugin_id: 'plugin', version: '0.9.1-feature-abc.7.1', channel: 'feature-abc',
     });

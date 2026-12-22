@@ -39,7 +39,9 @@ async function run(): Promise<void> {
 
     // Step 1: Create submission
     core.info(`Creating submission for ${pluginId}@${version}...`);
-    const submission = await api.createSubmission(publisherSlug, pluginId, version, minIdeVersion, channel);
+    const submission = await api.createSubmission({
+      publisherSlug, pluginId, version, minIdeVersion, channel,
+    });
     const submissionId = submission.id;
     core.setOutput('submission-id', submissionId);
     core.info(`  Submission created: ${submissionId}`);

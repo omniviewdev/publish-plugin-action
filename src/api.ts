@@ -30,13 +30,19 @@ export class MarketplaceAPI {
     return ('data' in json ? json.data : json) as T;
   }
 
-  async createSubmission(
-    publisherSlug: string,
-    pluginId: string,
-    version: string,
-    minIdeVersion?: string,
-    channel?: string
-  ): Promise<{ id: string; min_ide_version?: string }> {
+  async createSubmission({
+    publisherSlug,
+    pluginId,
+    version,
+    minIdeVersion,
+    channel,
+  }: {
+    publisherSlug: string;
+    pluginId: string;
+    version: string;
+    minIdeVersion?: string;
+    channel?: string;
+  }): Promise<{ id: string; min_ide_version?: string }> {
     const submission = await this.request<{ id: string; min_ide_version?: string }>(
       'POST',
       `/v1/publishers/${publisherSlug}/submissions`,
