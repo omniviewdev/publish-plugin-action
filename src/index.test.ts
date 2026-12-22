@@ -61,7 +61,7 @@ async function runAction(
 }
 
 const base = { plugin_id: 'plugin', version: '1.2.3' };
-const notes = '# Notes\r\n\r\n- `rm -rf` and $(whoami) ${HOME}\r\n- "double" \'single\' \\n\r\n- caf\u00e9 \u2014 \u65e5\u672c \ud83d\ude80\r\n\r\n';
+const notes = '\ufeff# Notes\r\n\r\n- `rm -rf` and $(whoami) ${HOME}\r\n- "double" \'single\' \\n\r\n- caf\u00e9 \u2014 \u65e5\u672c \ud83d\ude80\r\n\r\n';
 
 test('sends changelog input with inner content intact', async () => {
   const { requests, log } = await runAction({ changelog: '- one\n\n    $(two)\n- `three`' });
@@ -73,6 +73,11 @@ test('sends changelog-file byte for byte', async () => {
   const { requests, log } = await runAction({ 'changelog-file': 'NOTES.md' }, { files: { 'NOTES.md': notes } });
   assert.deepEqual(requests[0], { ...base, changelog: notes });
   assert.doesNotMatch(log, /whoami/);
+});
+
+test('sends the release channel', async () => {
+  const { requests } = await runAction({ channel: 'feature-abc', version: '1.2.3-feature-abc.7.1' });
+  assert.deepEqual(requests[0], { ...base, version: '1.2.3-feature-abc.7.1', channel: 'feature-abc' });
 });
 
 test('sends inclusive maximum version', async () => {

@@ -26,7 +26,7 @@ inputs:
     description: 'Maximum compatible Omniview version, inclusive (e.g., 0.13.0). Publishing fails before upload if the server does not confirm it. Empty sets no maximum.'
     required: false
   changelog:
-    description: 'Release notes (Markdown). Cannot be combined with changelog-file.'
+    description: 'Release notes (Markdown). Cannot be combined with changelog-file. GitHub prints this value in the job log; changelog-file keeps the notes out of it and has no size limit from the environment (inline values above about 128 KiB cannot start the action on Linux).'
     required: false
   changelog-file:
     description: 'Path to a UTF-8 Markdown file with the release notes, relative to the workspace. Sent unchanged. Cannot be combined with changelog.'
