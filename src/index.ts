@@ -1,7 +1,26 @@
 import * as core from '@actions/core';
+import * as fs from 'fs';
+import { TextDecoder } from 'util';
 import { MarketplaceAPI } from './api';
 import { uploadArtifacts } from './upload';
 import { pollForApproval } from './poll';
+
+// Returns '' when the release has no notes. File content is returned untrimmed.
+function readChangelog(): string {
+  const text = core.getInput('changelog');
+  const file = core.getInput('changelog-file');
+  if (!file) return text;
+  if (text) throw new Error('set changelog or changelog-file, not both');
+  let notes: string;
+  try {
+    // Fail on invalid UTF-8 instead of publishing replacement characters.
+    notes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+  } catch (error) {
+    throw new Error(`cannot read changelog-file: ${(error as Error).message}`);
+  }
+  if (!notes.trim()) throw new Error(`changelog-file is blank: ${file}`);
+  return notes;
+}
 
 async function run(): Promise<void> {
   try {
@@ -17,6 +36,11 @@ async function run(): Promise<void> {
       throw new Error('invalid channel or version for channel');
     }
     const minIdeVersion = core.getInput('min-ide-version');
+    const maxIdeVersion = core.getInput('max-ide-version');
+    const changelog = readChangelog();
+    if (!changelog) {
+      core.warning('This release has no notes: set changelog or changelog-file.');
+    }
     const artifactPath = core.getInput('artifact-path', { required: true });
     const architectures = core
       .getInput('architectures', { required: true })
@@ -40,7 +64,7 @@ async function run(): Promise<void> {
     // Step 1: Create submission
     core.info(`Creating submission for ${pluginId}@${version}...`);
     const submission = await api.createSubmission({
-      publisherSlug, pluginId, version, minIdeVersion, channel,
+      publisherSlug, pluginId, version, channel, changelog, minIdeVersion, maxIdeVersion,
     });
     const submissionId = submission.id;
     core.setOutput('submission-id', submissionId);

@@ -34,30 +34,42 @@ export class MarketplaceAPI {
     publisherSlug,
     pluginId,
     version,
-    minIdeVersion,
     channel,
+    changelog,
+    minIdeVersion,
+    maxIdeVersion,
   }: {
     publisherSlug: string;
     pluginId: string;
     version: string;
-    minIdeVersion?: string;
     channel?: string;
-  }): Promise<{ id: string; min_ide_version?: string }> {
-    const submission = await this.request<{ id: string; min_ide_version?: string }>(
+    changelog?: string;
+    minIdeVersion?: string;
+    maxIdeVersion?: string;
+  }): Promise<{ id: string }> {
+    // Fields an older server could silently drop: each one sent must come back unchanged.
+    const persisted = [
+      ['changelog', 'changelog', changelog],
+      ['min-ide-version', 'min_ide_version', minIdeVersion],
+      ['max-ide-version', 'max_ide_version', maxIdeVersion],
+    ].filter(([, , value]) => value) as [input: string, field: string, value: string][];
+    const submission = await this.request<{ id: string } & Record<string, unknown>>(
       'POST',
       `/v1/publishers/${publisherSlug}/submissions`,
       {
         plugin_id: pluginId,
         version,
-        ...(minIdeVersion ? { min_ide_version: minIdeVersion } : {}),
+        ...Object.fromEntries(persisted.map(([, field, value]) => [field, value])),
         ...(channel ? { channel } : {}),
       }
     );
-    if (minIdeVersion && submission.min_ide_version !== minIdeVersion) {
-      throw new Error(
-        'Marketplace did not persist the requested min-ide-version; publishing stopped before artifact upload. ' +
-          'Use a marketplace server that supports min_ide_version.'
-      );
+    for (const [input, field, value] of persisted) {
+      if (submission[field] !== value) {
+        throw new Error(
+          `Marketplace did not persist the requested ${input}; publishing stopped before artifact upload. ` +
+            `Use a marketplace server that supports ${field}.`
+        );
+      }
     }
     return submission;
   }
