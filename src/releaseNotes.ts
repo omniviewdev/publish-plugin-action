@@ -7,7 +7,8 @@ const EXAMPLE = '- Fix pod log streaming after a reconnect\n- Add a namespace fi
 export type ReleaseNotesReason = 'empty' | 'headings_only' | 'comments_only' | 'no_text';
 
 const comment = /<!--[\s\S]*?(?:-->|$)/g;
-const atxHeading = /^ {0,3}#{1,6}(?:[ \t].*)?$/;
+// Go's `.` also matches \r, U+2028 and U+2029.
+const atxHeading = /^ {0,3}#{1,6}(?:[ \t][^\n]*)?$/;
 const setextUnderline = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const listOrQuote = /^ {0,3}(?:[-+*>]|\d+[.)])(?:[ \t]|$)/;
 const letterOrDigit = /[\p{L}\p{N}]/u;
@@ -15,16 +16,20 @@ const semver =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 /**
- * A stable release is a semver version with no prerelease suffix and no feature
- * channel. An invalid version is left for the server to reject as such.
+ * A stable release has no prerelease suffix and no feature channel. As on the
+ * server, anything that is not a valid prerelease counts as stable.
  */
 export function releaseNotesRequired(version: string, channel?: string): boolean {
-  const match = semver.exec(version);
-  return !channel && match !== null && !match[1];
+  return !channel && !semver.exec(version)?.[1];
 }
 
 function lines(text: string): string[] {
-  return text.split('\n').map((line) => line.replace(/\r+$/, ''));
+  // Not /\r+$/, which takes quadratic time on long runs of \r.
+  return text.split('\n').map((line) => {
+    let end = line.length;
+    while (line[end - 1] === '\r') end--;
+    return line.slice(0, end);
+  });
 }
 
 function hasReleaseText(changelog: string): boolean {
@@ -63,7 +68,8 @@ export function releaseNotesProblem(
   reason: ReleaseNotesReason,
   pluginId: string,
   version: string,
-  file: string
+  file: string,
+  rawVersion: string
 ): string {
   const source = file ? `changelog-file ${file}` : 'the changelog input';
   const found: Record<ReleaseNotesReason, string> = {
@@ -72,14 +78,18 @@ export function releaseNotesProblem(
     comments_only: `${source} has only HTML comments, which are not published`,
     no_text: `${source} has no letters or digits outside headings and comments`,
   };
-  const suggested = `release-notes/${version}.md`;
+  // Named as the workflow's version expression would give it, `v` included.
+  const suggested = `release-notes/${rawVersion}.md`;
   const repair = file
     ? `Add lines like these to ${file} and publish again.`
-    : `Write the notes in ${suggested}, commit the file, and add this input under \`with:\` in your publish workflow` +
-      `${reason === 'empty' ? '' : ', in place of changelog'}:\n  changelog-file: ${suggested}`;
+    : `Write the notes for this release in ${suggested}, commit the file, and add changelog-file under \`with:\` ` +
+      `in your publish workflow${reason === 'empty' ? '' : ', in place of changelog'}. Build the path from the same ` +
+      'expression as `version`, so that it changes with each release. For example:\n' +
+      '  version: ${{ github.ref_name }}\n  changelog-file: release-notes/${{ github.ref_name }}.md';
   return (
     `Release notes required: ${pluginId}@${version} was not published because ${found[reason]}. ` +
     'No submission was created and nothing was uploaded.\n' +
-    `A stable release needs text that says what changed, for example:\n${EXAMPLE}\n${repair}`
+    `A stable release needs text that says what changed, for example:\n${EXAMPLE}\n${repair}\n` +
+    'A tag-triggered workflow reads the notes from the tagged commit, so commit them before you tag.'
   );
 }

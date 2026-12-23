@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
 import { TextDecoder } from 'util';
-import { MarketplaceAPI } from './api';
+import { MarketplaceAPI, oneLine } from './api';
 import { releaseNotesProblem, releaseNotesReason, releaseNotesRequired } from './releaseNotes';
 import { uploadArtifacts } from './upload';
 import { pollForApproval } from './poll';
@@ -40,7 +40,7 @@ async function run(): Promise<void> {
     const changelog = readChangelog(changelogFile);
     const notesReason = releaseNotesRequired(version, channel) ? releaseNotesReason(changelog) : null;
     if (notesReason) {
-      throw new Error(releaseNotesProblem(notesReason, pluginId, version, changelogFile));
+      throw new Error(releaseNotesProblem(notesReason, pluginId, version, changelogFile, core.getInput('version')));
     }
     if (changelogFile && !changelog.trim()) {
       throw new Error(`changelog-file is blank: ${changelogFile}`);
@@ -72,7 +72,7 @@ async function run(): Promise<void> {
     });
     const submissionId = submission.id;
     core.setOutput('submission-id', submissionId);
-    core.info(`  Submission created: ${submissionId}`);
+    core.info(`  Submission created: ${oneLine(submissionId)}`);
 
     // Step 2: Upload artifacts using bounded multipart requests
     core.info('Uploading artifacts...');
@@ -81,7 +81,7 @@ async function run(): Promise<void> {
     // Step 3: Submit for review
     core.info('Submitting for review...');
     const result = await api.submitForReview(submissionId);
-    core.info(`  Submission status: ${result.status}`);
+    core.info(`  Submission status: ${oneLine(result.status)}`);
 
     // Step 4: Optionally poll for approval
     if (waitForApproval) {

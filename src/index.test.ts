@@ -15,13 +15,23 @@ type Body = Record<string, unknown>;
 // every request with `refusal`.
 async function runAction(
   inputs: Record<string, string>,
-  { files = {}, stored = {}, refusal }: { files?: Record<string, string | Buffer>; stored?: Body; refusal?: Body } = {}
+  { files = {}, stored = {}, refusal, respond }: {
+    files?: Record<string, string | Buffer>;
+    stored?: Body;
+    refusal?: Body;
+    respond?: (path: string, origin: string) => Body;
+  } = {}
 ): Promise<{ code: number; log: string; requests: Body[] }> {
   const dir = mkdtempSync(join(tmpdir(), 'publish-action-'));
   const requests: Body[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (respond) {
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"part"' });
+      res.end(JSON.stringify(respond(req.url!, `http://${req.headers.host}`)));
+      return;
+    }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Body;
     requests.push(body);
     res.writeHead(refusal ? 400 : 200, { 'Content-Type': 'application/json' });
@@ -95,9 +105,12 @@ const unescape = (log: string) => log.replace(/%0A/g, '\n').replace(/%0D/g, '\r'
 const example = '- Fix pod log streaming after a reconnect\n- Add a namespace filter to the events view';
 
 for (const [name, inputs, files, problem, repair] of [
-  ['nothing is passed', {}, {}, 'no release notes were passed', 'changelog-file: release-notes/1.2.3.md'],
+  ['nothing is passed', {}, {}, 'no release notes were passed',
+    'in release-notes/v1.2.3.md, commit the file'],
+  ['the version has no v', { version: '1.2.3' }, {}, 'no release notes were passed',
+    'in release-notes/1.2.3.md, commit the file'],
   ['the input has only headings', { changelog: '## Fixed' }, {}, 'the changelog input has only headings',
-    'in place of changelog:\n  changelog-file: release-notes/1.2.3.md'],
+    'in place of changelog. Build the path from the same expression as `version`'],
   ['the file has only headings', { 'changelog-file': 'NOTES.md' }, { 'NOTES.md': '# 1.2.3\n' },
     'changelog-file NOTES.md has only headings', 'Add lines like these to NOTES.md'],
   ['the file has only comments', { 'changelog-file': 'NOTES.md' }, { 'NOTES.md': '<!-- todo -->\n' },
@@ -113,6 +126,10 @@ for (const [name, inputs, files, problem, repair] of [
     assert.ok(message.includes(`::error::Release notes required: plugin@1.2.3 was not published because ${problem}`), message);
     assert.ok(message.includes(example), message);
     assert.ok(message.includes(repair), message);
+    assert.ok(message.includes('commit them before you tag'), message);
+    if (!('changelog-file' in inputs)) {
+      assert.ok(message.includes('changelog-file: release-notes/${{ github.ref_name }}.md'), message);
+    }
   });
 }
 
@@ -172,3 +189,21 @@ for (const [input, field, value] of [
     });
   }
 }
+
+test('keeps server text from starting a workflow command', async () => {
+  const { log } = await runAction(
+    { changelog: 'Fix', 'wait-for-approval': 'true', 'poll-timeout': '1' },
+    {
+      files: { 'plugin-linux_amd64.tar.gz': 'artifact' },
+      respond: (path, origin) => {
+        if (path.endsWith('/multipart/init')) return { upload_id: 'upload', part_urls: [`${origin}/part`] };
+        if (path.endsWith('/submissions')) return { id: 'one\n::warning::id', changelog: 'Fix' };
+        return { status: path.endsWith('/submit') ? 'two\r::warning::submit' : 'three\r\n::warning::poll' };
+      },
+    }
+  );
+  assert.match(log, /Submission created: one ::warning::id/);
+  assert.match(log, /Submission status: two ::warning::submit/);
+  assert.match(log, /Status: three ::warning::poll/);
+  assert.doesNotMatch(log, /(^|[\r\n])\s*::warning/);
+});

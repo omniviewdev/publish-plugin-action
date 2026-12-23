@@ -19,6 +19,9 @@ for (const [changelog, reason] of [
   ['- Fix a crash\n---\n', null],
   ['https://example.com/changes', null],
   ['ログの不具合を修正', null],
+  ['# a\u2028b', 'headings_only'],
+  ['# a\u2029b', 'headings_only'],
+  ['# a\rb', 'headings_only'],
 ] as const) {
   test(`judges ${JSON.stringify(changelog)} as ${reason}`, () => {
     assert.equal(releaseNotesReason(changelog), reason);
@@ -31,5 +34,12 @@ test('requires notes for stable versions only', () => {
   assert.equal(releaseNotesRequired('1.1.0-rc.1'), false);
   assert.equal(releaseNotesRequired('1.2.0-feature-xy.1.1', 'feature-xy'), false);
   assert.equal(releaseNotesRequired('1.0.0', 'feature-xy'), false);
-  assert.equal(releaseNotesRequired('1.2'), false);
+  assert.equal(releaseNotesRequired('1.2.3-'), true);
+  assert.equal(releaseNotesRequired('1.2.3+'), true);
+});
+
+test('judges long carriage return runs in linear time', () => {
+  const start = performance.now();
+  assert.equal(releaseNotesReason(`#\n${'\r'.repeat(100_000)}.`), 'headings_only');
+  assert.ok(performance.now() - start < 1000);
 });

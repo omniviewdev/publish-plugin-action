@@ -1,3 +1,9 @@
+// The runner reads a line of the log that starts with `::` as a command, so
+// server text is printed without line breaks.
+export function oneLine(text: string): string {
+  return String(text).replace(/[\r\n]+/g, ' ');
+}
+
 export class MarketplaceAPI {
   private baseUrl: string;
   private apiKey: string;
