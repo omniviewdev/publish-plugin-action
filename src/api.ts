@@ -1,3 +1,9 @@
+// The runner reads a line of the log that starts with `::` as a command, so
+// server text is printed without line breaks.
+export function oneLine(text: string): string {
+  return String(text).replace(/[\r\n]+/g, ' ');
+}
+
 export class MarketplaceAPI {
   private baseUrl: string;
   private apiKey: string;
@@ -23,7 +29,10 @@ export class MarketplaceAPI {
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
 
     if (!res.ok) {
-      const msg = json.error || json.message || `Request failed (${res.status})`;
+      let msg = String(json.error || json.message || json.detail || `Request failed (${res.status})`);
+      if (json.code) msg += ` [${json.code}]`;
+      // The server usually repeats the hint in the message.
+      if (typeof json.hint === 'string' && !msg.includes(json.hint)) msg += `\n${json.hint}`;
       throw new Error(`API error ${res.status}: ${msg}`);
     }
 
