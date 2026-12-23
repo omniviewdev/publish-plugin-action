@@ -38,4 +38,5 @@ file from the tagged commit, so commit the notes before you tag.
 ## Reusable workflow
 
 `.github/workflows/build-and-publish.yml` takes `changelog-file` and `changelog`
-too. There `changelog-file` is relative to `plugin-path`.
+too. There `changelog-file` is relative to `plugin-path`. Its release notes check
+runs after the UI and binaries are built and before anything is uploaded.
