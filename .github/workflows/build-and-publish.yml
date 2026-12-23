@@ -172,7 +172,7 @@ jobs:
           ls -la artifacts/
 
       - name: Submit to registry
-        uses: omniviewdev/publish-plugin-action@bd520291372f64151dae3486d03c719dcb645a21 # v1.4.0
+        uses: omniviewdev/publish-plugin-action@97065743820e66728db38ac1cf11d992d3c5ac87 # v1.5.0
         with:
           api-key: ${{ secrets.api-key }}
           api-url: ${{ inputs.api-url }}
