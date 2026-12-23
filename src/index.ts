@@ -2,13 +2,13 @@ import * as core from '@actions/core';
 import * as fs from 'fs';
 import { TextDecoder } from 'util';
 import { MarketplaceAPI } from './api';
+import { releaseNotesProblem, releaseNotesReason, releaseNotesRequired } from './releaseNotes';
 import { uploadArtifacts } from './upload';
 import { pollForApproval } from './poll';
 
 // Returns '' when the release has no notes. File content is returned untrimmed.
-function readChangelog(): string {
+function readChangelog(file: string): string {
   const text = core.getInput('changelog');
-  const file = core.getInput('changelog-file');
   if (!file) return text;
   if (text) throw new Error('set changelog or changelog-file, not both');
   let notes: string;
@@ -18,7 +18,6 @@ function readChangelog(): string {
   } catch (error) {
     throw new Error(`cannot read changelog-file: ${(error as Error).message}`);
   }
-  if (!notes.trim()) throw new Error(`changelog-file is blank: ${file}`);
   return notes;
 }
 
@@ -37,9 +36,14 @@ async function run(): Promise<void> {
     }
     const minIdeVersion = core.getInput('min-ide-version');
     const maxIdeVersion = core.getInput('max-ide-version');
-    const changelog = readChangelog();
-    if (!changelog) {
-      core.warning('This release has no notes: set changelog or changelog-file.');
+    const changelogFile = core.getInput('changelog-file');
+    const changelog = readChangelog(changelogFile);
+    const notesReason = releaseNotesRequired(version, channel) ? releaseNotesReason(changelog) : null;
+    if (notesReason) {
+      throw new Error(releaseNotesProblem(notesReason, pluginId, version, changelogFile));
+    }
+    if (changelogFile && !changelog.trim()) {
+      throw new Error(`changelog-file is blank: ${changelogFile}`);
     }
     const artifactPath = core.getInput('artifact-path', { required: true });
     const architectures = core

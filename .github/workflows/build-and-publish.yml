@@ -48,7 +48,7 @@ on:
         default: ''
         type: string
       changelog:
-        description: 'Release notes (Markdown). Cannot be combined with changelog-file. GitHub prints this value in the job log; changelog-file keeps the notes out of it and has no size limit from the environment (inline values above about 128 KiB cannot start the action on Linux).'
+        description: 'Release notes (Markdown). A stable release (no prerelease suffix, no channel) requires notes with text other than headings and HTML comments. Cannot be combined with changelog-file. GitHub prints this value in the job log; changelog-file keeps the notes out of it and has no size limit from the environment (inline values above about 128 KiB cannot start the action on Linux).'
         default: ''
         type: string
       changelog-file:
