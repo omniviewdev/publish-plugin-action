@@ -40,3 +40,30 @@ file from the tagged commit, so commit the notes before you tag.
 `.github/workflows/build-and-publish.yml` takes `changelog-file` and `changelog`
 too. There `changelog-file` is relative to `plugin-path`. Its release notes check
 runs after the UI and binaries are built and before anything is uploaded.
+
+## Report a build
+
+`report-build` tells the marketplace that a release build of a branch is running,
+so followers see it before anything is submitted. Send `building` when the run
+starts, `testing` once it is packaged, `publishing` before the upload, and end
+with `failed`, `cancelled` or `finished`. `failed-job` goes with `failed` only:
+`resolve`, `build`, `archive-smoke`, `publish` or `workflow`.
+
+```yaml
+report-start:
+  runs-on: ubuntu-latest
+  permissions: {}
+  steps:
+    - uses: omniviewdev/publish-plugin-action/report-build@<commit>
+      with:
+        api-key: ${{ secrets.OMNIVIEW_API_KEY }}
+        publisher-slug: your-publisher
+        plugin-id: your-plugin
+        state: building
+```
+
+A report never fails the job. Each try stops after 10 seconds, and there are at
+most three. A report that does not get through leaves a warning with the HTTP
+status, or a notice for 404. A run for a tag sends nothing. Put reports in their
+own jobs that no other job needs, so a release never waits for one and build
+steps never see the API key.
