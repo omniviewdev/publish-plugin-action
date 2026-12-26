@@ -55,6 +55,10 @@ on:
         description: 'Markdown file with the release notes, relative to plugin-path. Cannot be combined with changelog.'
         default: ''
         type: string
+      publish-source:
+        description: 'Publish source maps, script comments and the build commit. An archive is public to anyone who can install the plugin: leave false for a private repository.'
+        default: false
+        type: boolean
     secrets:
       api-key:
         description: 'Omniview API key (omni_pk_...)'
@@ -117,6 +121,7 @@ jobs:
         working-directory: ${{ inputs.plugin-path }}
         env:
           ARCHITECTURES: ${{ inputs.architectures }}
+          BUILD_VCS: ${{ inputs.publish-source }}
         run: |
           IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
           pids=()
@@ -132,7 +137,7 @@ jobs:
 
             mkdir -p "dist/${target}/bin"
             GOOS="${os}" GOARCH="${arch}" CGO_ENABLED=0 \
-              go build -trimpath -ldflags="-s -w" \
+              go build -trimpath -buildvcs="$BUILD_VCS" -ldflags="-s -w" \
               -o "dist/${target}/bin/plugin${ext}" \
               ./pkg &
             pids+=($!)
@@ -170,6 +175,37 @@ jobs:
 
           echo "Artifacts created:"
           ls -la artifacts/
+
+      - name: Check the archives publish no source
+        if: ${{ !inputs.publish-source }}
+        working-directory: ${{ inputs.plugin-path }}
+        run: |
+          work=$(mktemp -d)
+          failed=0
+          fail() { echo "::error::$1"; failed=1; }
+          for archive in artifacts/*.tar.gz; do
+            name=${archive##*/}
+            root="$work/${name%.tar.gz}"
+            mkdir "$root"
+            tar xzf "$archive" -C "$root"
+            [ -z "$(find "$root" -iname '*.map')" ] || fail "$name holds a source map file"
+            # Everything but the compiled binary is text that a reader can open as it is.
+            # A map stands at the end of a minifier's one line. Code that only names the comment has no data after it.
+            if grep -rqE "[/*][#@][[:space:]]+sourceMappingURL=[Dd][Aa][Tt][Aa]:[^[:space:],'\"]*,[A-Za-z0-9+/%]|sourcesContent" --exclude-dir=bin "$root"; then
+              fail "$name holds an inline source map or source content"
+            fi
+            # A built script has no comment of its own; one that does was published as written.
+            if find "$root" -path '*/assets/*.js' -exec grep -lE '^[[:space:]]*//' {} + | grep -q .; then
+              fail "$name holds a script with source comments (minify it)"
+            fi
+            if grep -rqa 'vcs\.revision=' "$root/bin" 2>/dev/null; then
+              fail "$name: the binary names the commit it was built from"
+            fi
+          done
+          if [ "$failed" != 0 ]; then
+            echo "Set publish-source: true only for a plugin whose source is public."
+            exit 1
+          fi
 
       - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@main

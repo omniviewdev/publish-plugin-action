@@ -4,7 +4,7 @@ Upload a built plugin to the Omniview Marketplace and submit it for review.
 `action.yml` lists every input.
 
 ```yaml
-- uses: omniviewdev/publish-plugin-action@v1.5.0
+- uses: omniviewdev/publish-plugin-action@main
   with:
     api-key: ${{ secrets.OMNIVIEW_API_KEY }}
     publisher-slug: your-publisher
@@ -41,6 +41,11 @@ file from the tagged commit, so commit the notes before you tag.
 too. There `changelog-file` is relative to `plugin-path`. Its release notes check
 runs after the UI and binaries are built and before anything is uploaded.
 
+It also refuses archives that would publish source: a `*.map` file, an inline
+source map, source content, a script under `assets/` with its own comments, or a
+binary that names the commit it was built from. A plugin whose source is public
+and means to publish these sets `publish-source: true`.
+
 ## Report a build
 
 `report-build` tells the marketplace that a release build of a branch is running,
@@ -54,7 +59,7 @@ report-start:
   runs-on: ubuntu-latest
   permissions: {}
   steps:
-    - uses: omniviewdev/publish-plugin-action/report-build@<commit>
+    - uses: omniviewdev/publish-plugin-action/report-build@main
       with:
         api-key: ${{ secrets.OMNIVIEW_API_KEY }}
         publisher-slug: your-publisher
