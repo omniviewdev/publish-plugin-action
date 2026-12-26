@@ -2,8 +2,12 @@ name: Report a release build
 description: Tell the Omniview Marketplace where a release build of a branch stands. Never fails the job.
 inputs:
   api-key:
-    description: Omniview API key (omni_pk_...)
-    required: true
+    description: 'Omniview API key (omni_pk_...). Leave empty to report through a trusted workflow: the job needs `permissions: id-token: write`.'
+    required: false
+    default: ''
+  oidc-audience:
+    description: "Audience of the GitHub OIDC token, used without api-key. It must be the marketplace's own setting, also when api-url is another address."
+    default: 'https://mkt.omniview.dev'
   api-url:
     description: Marketplace API URL
     default: 'https://mkt.omniview.dev'
@@ -26,6 +30,7 @@ runs:
       env:
         API_KEY: ${{ inputs.api-key }}
         API_URL: ${{ inputs.api-url }}
+        OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
         PUBLISHER_SLUG: ${{ inputs.publisher-slug }}
         PLUGIN_ID: ${{ inputs.plugin-id }}
         BUILD_STATE: ${{ inputs.state }}
