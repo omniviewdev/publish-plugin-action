@@ -1,7 +1,9 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
+import { setTimeout as sleep } from 'timers/promises';
 import { TextDecoder } from 'util';
 import { MarketplaceAPI, oneLine } from './api';
+import { apiKeyCredential, Credential, runCredential } from './credential';
 import { releaseNotesProblem, releaseNotesReason, releaseNotesRequired } from './releaseNotes';
 import { uploadArtifacts } from './upload';
 import { pollForApproval } from './poll';
@@ -21,10 +23,41 @@ function readChangelog(file: string): string {
   return notes;
 }
 
+// The API key when one is set, else a token for this run alone.
+function chooseCredential(apiUrl: string, publisher: string, plugin: string): Credential {
+  const apiKey = core.getInput('api-key');
+  const canExchange = !!(process.env.ACTIONS_ID_TOKEN_REQUEST_URL && process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+  if (apiKey) {
+    if (canExchange) core.info('This job can publish without an API key. Remove `api-key`.');
+    return apiKeyCredential(apiKey);
+  }
+  if (!canExchange) {
+    throw new Error('Give this job `permissions: id-token: write`, or set `api-key`.');
+  }
+  // Never taken from api-url, which may be a private address of the marketplace.
+  const audience = core.getInput('oidc-audience') || 'https://mkt.omniview.dev';
+  const credential = runCredential({ apiUrl, audience, publisher, plugin });
+  revokeOnCancel(credential);
+  return credential;
+}
+
+// A cancelled job gets SIGINT, then SIGTERM 7.5 seconds later, and `finally`
+// does not run. The revoke gets two seconds.
+function revokeOnCancel(credential: Credential): void {
+  let ending = false;
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    process.on(signal, () => {
+      if (ending) return;
+      ending = true;
+      void Promise.race([credential.end(), sleep(2000)]).finally(() => process.exit(code));
+    });
+  }
+}
+
 async function run(): Promise<void> {
+  let credential: Credential | undefined;
   try {
     // Read inputs
-    const apiKey = core.getInput('api-key', { required: true });
     const apiUrl = core.getInput('api-url');
     const publisherSlug = core.getInput('publisher-slug', { required: true });
     const pluginId = core.getInput('plugin-id', { required: true });
@@ -63,7 +96,8 @@ async function run(): Promise<void> {
     core.info(`Architectures: ${architectures.join(', ')}`);
     core.info(`Artifact path: ${artifactPath}`);
 
-    const api = new MarketplaceAPI(apiUrl, apiKey);
+    credential = chooseCredential(apiUrl, publisherSlug, pluginId);
+    const api = new MarketplaceAPI(apiUrl, credential);
 
     // Step 1: Create submission
     core.info(`Creating submission for ${pluginId}@${version}...`);
@@ -76,11 +110,11 @@ async function run(): Promise<void> {
 
     // Step 2: Upload artifacts using bounded multipart requests
     core.info('Uploading artifacts...');
-    await uploadArtifacts(artifactPath, pluginId, architectures, api, submissionId);
+    const digests = await uploadArtifacts(artifactPath, pluginId, architectures, api, submissionId);
 
     // Step 3: Submit for review
     core.info('Submitting for review...');
-    const result = await api.submitForReview(submissionId);
+    const result = await api.submitForReview(submissionId, digests);
     core.info(`  Submission status: ${oneLine(result.status)}`);
 
     // Step 4: Optionally poll for approval
@@ -103,6 +137,8 @@ async function run(): Promise<void> {
     } else {
       core.setFailed('An unexpected error occurred');
     }
+  } finally {
+    await credential?.end();
   }
 }
 

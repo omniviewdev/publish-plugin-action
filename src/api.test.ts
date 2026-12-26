@@ -5,6 +5,7 @@ import { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { MarketplaceAPI } from './api';
+import { apiKeyCredential } from './credential';
 
 async function withMarketplace(
   response: unknown,
@@ -25,7 +26,7 @@ async function withMarketplace(
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
   try {
-    await run(new MarketplaceAPI(`http://127.0.0.1:${port}`, 'test-key'), requests);
+    await run(new MarketplaceAPI(`http://127.0.0.1:${port}`, apiKeyCredential('test-key')), requests);
   } finally {
     await promisify(server.close.bind(server))();
   }
