@@ -74,7 +74,7 @@ export class MarketplaceAPI {
     changelog?: string;
     minIdeVersion?: string;
     maxIdeVersion?: string;
-  }): Promise<{ id: string; status?: string; sent?: boolean }> {
+  }): Promise<{ id: string }> {
     // Fields an older server could silently drop: each one sent must come back unchanged.
     const persisted = [
       ['changelog', 'changelog', changelog],
@@ -115,8 +115,7 @@ export class MarketplaceAPI {
         );
       }
     }
-    // Only a draft takes files. Anything later from this run was already sent.
-    return resumed ? { ...submission, sent: submission.status !== 'draft' } : submission;
+    return submission;
   }
 
   async initMultipart(submissionId: string, architecture: string, partCount: number): Promise<{ upload_id: string; part_urls: string[] }> {
