@@ -11,7 +11,7 @@ const script = resolve(process.cwd(), 'report-build/report.sh');
 const key = 'omni_pk_secret';
 
 type Request = { method?: string; url?: string; headers: IncomingHttpHeaders; body: string };
-type Reply = [status: number, body: unknown];
+type Reply = [status: number, body: unknown, headers?: Record<string, string>];
 
 // Answers each request with the next status; 0 never answers, and the last status repeats.
 // `reply` answers instead when it returns something.
@@ -23,10 +23,10 @@ async function run(t: TestContext, statuses: number[], env: Record<string, strin
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
       const request = { method: req.method, url: req.url, headers: req.headers, body };
-      const [status, answer] = reply(request, requests) ??
+      const [status, answer, headers] = reply(request, requests) ??
         [statuses[Math.min(requests.length, statuses.length - 1)], { tracked: true }];
       requests.push(request);
-      if (status) res.writeHead(status).end(JSON.stringify(answer));
+      if (status) res.writeHead(status, headers).end(JSON.stringify(answer));
     });
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -140,6 +140,30 @@ for (const [name, replies, waits, sends] of [
     if (!sends) assert.match(log, /token exchange failed: HTTP 404/);
   });
 }
+
+for (const [name, header, waits] of [
+  ['as long as Retry-After asks', '7', [7, 7]],
+  ['no longer than 15 seconds', '3600', [15, 15]],
+  ['a second when Retry-After is a date', 'Wed, 21 Oct 2026 07:28:00 GMT', [1, 1]],
+] as const) {
+  test(`waits ${name} before exchanging again`, async (t) => {
+    const { slept } = await run(t, [200], keyless, trust([503, {}, { 'Retry-After': header }]));
+    assert.deepEqual(slept, [...waits]);
+  });
+}
+
+test('waits as Retry-After asks before repeating the report', async (t) => {
+  let puts = 0;
+  const { slept } = await run(t, [200], {}, () => (puts++ ? undefined : [429, {}, { 'Retry-After': '4' }]));
+  assert.deepEqual(slept, [4]);
+});
+
+test('says that trusted publishing is turned off, without trying again', async (t) => {
+  const { requests, log, slept } = await run(t, [200], keyless, trust([404, { code: 'trust_disabled' }]));
+  assert.equal(requests.filter((r) => r.method === 'POST').length, 1);
+  assert.deepEqual(slept, []);
+  assert.match(log, /trusted publishing is turned off on this marketplace\. Set `api-key`\./);
+});
 
 test('exits 0 when the exchange never answers', async (t) => {
   const { requests, log } = await run(t, [200], { ...keyless, REPORT_TIMEOUT: '1' }, trust([0, '']));

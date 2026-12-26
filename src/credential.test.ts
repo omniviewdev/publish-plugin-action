@@ -409,3 +409,33 @@ test('does not continue a draft with other release notes', async (t) => {
     /draft of an earlier attempt has another changelog/);
   assert.ok(!requests.some((r) => r.path.includes('/multipart/')));
 });
+
+// An old draft must not be published with notes or limits that this run did not ask for.
+for (const [name, field, input] of [
+  ['release notes', 'changelog', 'changelog'],
+  ['a minimum version', 'min_ide_version', 'min-ide-version'],
+  ['a maximum version', 'max_ide_version', 'max-ide-version'],
+] as const) {
+  test(`does not continue a draft with ${name} when this run sends none`, async (t) => {
+    const { origin, requests } = await marketplace(t, earlierDraft({ status: 'draft', [field]: 'old' }));
+    const { code, log } = await runAction(t, origin);
+    assert.equal(code, 1, log);
+    assert.match(log, new RegExp(`draft of an earlier attempt has another ${input}`));
+    assert.ok(!requests.some((r) => r.path.includes('/multipart/')));
+  });
+}
+
+test('continues a draft whose empty fields are spelled out', async (t) => {
+  const { origin } = await marketplace(t, earlierDraft({ status: 'draft', changelog: '', min_ide_version: null }));
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 0, log);
+});
+
+test('fails at once when trusted publishing is turned off', async (t) => {
+  const { origin, requests } = await marketplace(t, (r) =>
+    r.path === '/v1/trust/token' ? { status: 404, body: { code: 'trust_disabled', message: 'Not found' } } : undefined);
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 1, log);
+  assert.match(log, /::error::Token exchange failed: trusted publishing is turned off on this marketplace\. Set `api-key`\. \[trust_disabled\]/);
+  assert.equal(requests.length, 1);
+});

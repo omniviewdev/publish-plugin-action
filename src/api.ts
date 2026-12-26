@@ -76,11 +76,12 @@ export class MarketplaceAPI {
     maxIdeVersion?: string;
   }): Promise<{ id: string }> {
     // Fields an older server could silently drop: each one sent must come back unchanged.
-    const persisted = [
+    const fields: [input: string, field: string, value: string | undefined][] = [
       ['changelog', 'changelog', changelog],
       ['min-ide-version', 'min_ide_version', minIdeVersion],
       ['max-ide-version', 'max_ide_version', maxIdeVersion],
-    ].filter(([, , value]) => value) as [input: string, field: string, value: string][];
+    ];
+    const persisted = fields.filter(([, , value]) => value);
     type Submission = { id: string } & Record<string, unknown>;
     let resumed = false;
     const submission = await this.request<Submission>(
@@ -104,8 +105,10 @@ export class MarketplaceAPI {
       console.log(`Continuing the draft of an earlier attempt: ${id}`);
       return this.request<Submission>('GET', `/v1/submissions/${id}`);
     });
-    for (const [input, field, value] of persisted) {
-      if (submission[field] !== value) {
+    // An earlier attempt's draft must hold exactly what this run asks for, also
+    // where that is nothing.
+    for (const [input, field, value] of resumed ? fields : persisted) {
+      if ((submission[field] || '') !== (value || '')) {
         if (resumed) {
           throw new Error(`The draft of an earlier attempt has another ${input}. Withdraw it and publish again.`);
         }

@@ -73,6 +73,9 @@ export function runCredential({ apiUrl, audience, publisher, plugin, sleep = del
         issued.push(token);
         return { token, expiresAt };
       }
+      if (json.code === 'trust_disabled') {
+        throw new Error('Token exchange failed: trusted publishing is turned off on this marketplace. Set `api-key`. [trust_disabled]');
+      }
       // An old server does not have the route. Its waits are not counted as tries.
       if (res.status === 404 && !json.code && old < OLD_SERVER_WAITS_MS.length) {
         await sleep(OLD_SERVER_WAITS_MS[old++]);

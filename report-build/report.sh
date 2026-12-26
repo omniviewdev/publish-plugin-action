@@ -18,6 +18,26 @@ if ! body=$(jq -cn --argjson run_number "$GITHUB_RUN_NUMBER" --arg branch "$GITH
 fi
 url="${API_URL%/}/v1/publishers/$PUBLISHER_SLUG/plugins/$PLUGIN_ID/builds/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
 
+# Response headers, for Retry-After.
+headers=$(mktemp) || headers=/dev/null
+token_url=''
+cleanup() {
+  if [[ -n $token_url && $API_KEY == omni_st_* ]]; then
+    printf 'X-API-Key: %s\n' "$API_KEY" |
+      curl -s -o /dev/null --max-time "${REPORT_TIMEOUT:-10}" -X DELETE -H @- "$token_url"
+  fi
+  [[ $headers == /dev/null ]] || rm -f "$headers"
+}
+trap cleanup EXIT
+
+# Waits as the last answer asks, but a report never holds a job for long.
+back_off() {
+  local seconds
+  seconds=$(sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$headers" | tail -n 1)
+  seconds=$((10#${seconds:-1}))
+  sleep $((seconds > 15 ? 15 : seconds))
+}
+
 # Without a key, the job's GitHub OIDC token buys a token for this run alone.
 # Tokens reach curl and jq through stdin or the environment, never a command line.
 if [[ -z $API_KEY ]]; then
@@ -43,13 +63,13 @@ if [[ -z $API_KEY ]]; then
     fi
     echo "::add-mask::$id_token"
     response=$(ID_TOKEN=$id_token jq -cn '{token: env.ID_TOKEN, publisher: env.PUBLISHER_SLUG, plugin: env.PLUGIN_ID}' |
-      curl -s -w '\n%{http_code}' --max-time "${REPORT_TIMEOUT:-10}" -X POST \
+      curl -s -D "$headers" -w '\n%{http_code}' --max-time "${REPORT_TIMEOUT:-10}" -X POST \
         -H 'Content-Type: application/json' --data-binary @- "$token_url") || response=$'\n000'
     status=${response##*$'\n'}
     case $status in
       000 | 429 | 503)
         ((try++ < 3)) || break
-        sleep 1
+        back_off
         ;;
       404)
         code=$(printf '%s' "${response%$'\n'*}" | jq -r '.code // empty' 2>/dev/null)
@@ -66,17 +86,19 @@ if [[ -z $API_KEY ]]; then
   if [[ ! $API_KEY =~ ^omni_st_[0-9A-Za-z]+$ ]]; then
     # One line, so server text cannot start a workflow command.
     why=$(printf '%s' "$reply" | jq -r '[.code, .message, .hint] | map(strings) | join(" ") | gsub("[\r\n]+"; " ")' 2>/dev/null)
-    echo "$not_sent the token exchange failed: HTTP $status $why"
+    if [[ $why == trust_disabled* ]]; then
+      echo "$not_sent trusted publishing is turned off on this marketplace. Set \`api-key\`."
+    else
+      echo "$not_sent the token exchange failed: HTTP $status $why"
+    fi
     exit 0
   fi
   echo "::add-mask::$API_KEY"
-  trap 'printf "X-API-Key: %s\n" "$API_KEY" |
-    curl -s -o /dev/null --max-time "${REPORT_TIMEOUT:-10}" -X DELETE -H @- "$token_url"' EXIT
 fi
 
 for try in 1 2 3; do
   # The key goes through stdin, so it is never part of a command line.
-  status=$(printf 'X-API-Key: %s\n' "$API_KEY" | curl -s -o /dev/null -w '%{http_code}' \
+  status=$(printf 'X-API-Key: %s\n' "$API_KEY" | curl -s -D "$headers" -o /dev/null -w '%{http_code}' \
     --max-time "${REPORT_TIMEOUT:-10}" -X PUT -H @- -H 'Content-Type: application/json' \
     --data "$body" "$url") || status=000
   case $status in
@@ -85,7 +107,7 @@ for try in 1 2 3; do
       echo "::notice::build report ($BUILD_STATE) not taken: HTTP 404, the marketplace may not know this route yet"
       exit 0
       ;;
-    000 | 429 | 5??) [[ $try == 3 ]] || sleep 1 ;;
+    000 | 429 | 5??) [[ $try == 3 ]] || back_off ;;
     *) break ;;
   esac
 done
