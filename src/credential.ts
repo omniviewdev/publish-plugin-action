@@ -9,6 +9,8 @@ const EXCHANGE_TRIES = 3;
 /** What the action sends in the X-API-Key header. */
 export interface Credential {
   header(): Promise<string>;
+  /** Whether a request that carries it may follow a redirect. */
+  readonly redirect: 'follow' | 'manual';
   /** Gets a new value after a 401. False when there is no other value to try. */
   renew(waitMs?: number): Promise<boolean>;
   /** Gives up everything this credential was given. Never fails. */
@@ -16,7 +18,7 @@ export interface Credential {
 }
 
 export function apiKeyCredential(key: string): Credential {
-  return { header: async () => key, renew: async () => false, end: async () => {} };
+  return { header: async () => key, redirect: 'follow', renew: async () => false, end: async () => {} };
 }
 
 /** A short-lived token that the marketplace exchanges for the job's GitHub OIDC token. */
@@ -31,6 +33,7 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
   let current: { token: string; expiresAt: number } | undefined;
 
   async function exchange(): Promise<{ token: string; expiresAt: number }> {
+    let waited = false;
     for (let attempt = 1; ; attempt++) {
       // GitHub's token works once, so every try asks for a new one.
       const idToken = await core.getIDToken(audience);
@@ -65,6 +68,12 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
         issued.push(token);
         return { token, expiresAt };
       }
+      // A server that is still being replaced does not have the route yet.
+      if (res.status === 404 && !waited) {
+        waited = true;
+        await sleep(5000);
+        continue;
+      }
       if ((res.status === 503 || res.status === 429) && attempt < EXCHANGE_TRIES) {
         const after = parseInt(res.headers.get('retry-after') ?? '', 10);
         await sleep(after >= 0 ? Math.min(after, 30) * 1000 : 2000);
@@ -84,6 +93,8 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
 
   return {
     header,
+    // A redirect would carry the run token to another address.
+    redirect: 'manual',
     async renew(waitMs = 0) {
       await sleep(waitMs);
       current = undefined;

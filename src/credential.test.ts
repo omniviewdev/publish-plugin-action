@@ -201,6 +201,35 @@ for (const [name, key, body, tries] of [
   });
 }
 
+test('does not follow a redirect with a run token', async (t) => {
+  const { origin, requests } = await marketplace(t, (r) =>
+    r.path.endsWith('/submissions') ? { status: 307, headers: { Location: '/elsewhere' } } : undefined);
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 1, log);
+  assert.match(log, /API error 307/);
+  assert.ok(!requests.some((r) => r.path === '/elsewhere'), 'the token was forwarded');
+});
+
+test('still follows a redirect with an API key', async (t) => {
+  const { origin, requests } = await marketplace(t, (r) =>
+    r.path.endsWith('/submissions') ? { status: 307, headers: { Location: '/elsewhere' } } : undefined);
+  const { code, log } = await runAction(t, origin, { key: 'omni_pk_k', oidc: false });
+  assert.equal(code, 0, log);
+  assert.ok(requests.some((r) => r.path === '/elsewhere'));
+});
+
+for (const [name, times, code] of [['once', 1, 0], ['twice', 2, 1]] as const) {
+  test(`waits and exchanges once more after 404, answered ${name}`, async (t) => {
+    const { origin, requests } = await marketplace(t, (r, seen) =>
+      r.method === 'POST' && r.path === '/v1/trust/token' && exchanges(seen).length < times ? { status: 404 } : undefined);
+    const started = Date.now();
+    const result = await runAction(t, origin);
+    assert.equal(result.code, code, result.log);
+    assert.ok(Date.now() - started >= 5000, 'did not wait');
+    assert.equal(exchanges(requests).length, 2);
+  });
+}
+
 const unavailable = { status: 503, headers: { 'Retry-After': '0' }, body: { code: 'trust_issuer_unavailable', message: 'Try again.' } };
 
 for (const status of [503, 429]) {

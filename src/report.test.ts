@@ -50,7 +50,7 @@ async function run(t: TestContext, statuses: number[], env: Record<string, strin
     API_KEY: key, API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
     PUBLISHER_SLUG: 'acme', PLUGIN_ID: 'kube', BUILD_STATE: 'failed', FAILED_JOB: 'build',
     GITHUB_REF: 'refs/heads/feature/ui-next', GITHUB_REF_NAME: 'feature/ui-next', GITHUB_SHA: 'a'.repeat(40),
-    GITHUB_RUN_ID: '99', GITHUB_RUN_ATTEMPT: '2', GITHUB_RUN_NUMBER: '123',
+    GITHUB_RUN_ID: '99', GITHUB_RUN_ATTEMPT: '2', GITHUB_RUN_NUMBER: '123', GITHUB_EVENT_PATH: '',
     // ORIGIN in a value stands for the server's address.
     ...Object.fromEntries(Object.entries(env).map(([name, value]) =>
       [name, value.replace('ORIGIN', `http://127.0.0.1:${(server.address() as AddressInfo).port}`)])),
@@ -121,6 +121,20 @@ for (const [name, answer, tries, shown] of [
   });
 }
 
+test('waits and exchanges once more after 404 from an old server', async (t) => {
+  const started = Date.now();
+  const { requests } = await run(t, [200], keyless, trust([404, {}], issued));
+  assert.ok(Date.now() - started >= 5000, 'did not wait');
+  assert.equal(requests.filter((r) => r.method === 'POST').length, 2);
+  assert.ok(shape(requests).includes(put));
+});
+
+test('exits 0 after a second 404 from the exchange', async (t) => {
+  const { requests, log } = await run(t, [200], keyless, trust([404, {}]));
+  assert.equal(requests.filter((r) => r.url === '/v1/trust/token').length, 2);
+  assert.match(log, /token exchange failed: HTTP 404/);
+});
+
 test('exits 0 when the exchange never answers', async (t) => {
   const { requests, log } = await run(t, [200], { ...keyless, REPORT_TIMEOUT: '1' }, trust([0, '']));
   assert.ok(!shape(requests).includes(put));
@@ -157,6 +171,24 @@ test('sends the build and stays quiet', async (t) => {
     run_number: 123, branch: 'feature/ui-next', commit: 'a'.repeat(40), state: 'failed', failed_job: 'build',
   });
 });
+
+const titles: [string, object, string | undefined][] = [
+  ['the first line of the head commit', { head_commit: { message: 'feat: "it" $(id) (#686)\r\n\nbody' } }, 'feat: "it" $(id) (#686)'],
+  ['a long line with its pull request', { head_commit: { message: `${'é'.repeat(400)} (#7)` } }, `${'é'.repeat(280)} (#7)`],
+  ['a long line without one', { head_commit: { message: 'a'.repeat(400) } }, 'a'.repeat(280)],
+  ['no title without a head commit', { inputs: {} }, undefined],
+];
+
+for (const [name, event, title] of titles) {
+  test(`sends ${name}`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'report-event-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'event.json');
+    writeFileSync(path, JSON.stringify(event));
+    const { requests } = await run(t, [200], { GITHUB_EVENT_PATH: path });
+    assert.equal(JSON.parse(requests[0].body).title, title);
+  });
+}
 
 test('notes an unknown route once', async (t) => {
   const { requests, log } = await run(t, [404]);

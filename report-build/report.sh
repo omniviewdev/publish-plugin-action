@@ -2,9 +2,17 @@
 # A report must never fail or hold up a release: every path exits 0.
 [[ $GITHUB_REF == refs/heads/* ]] || exit 0
 
+# The first line of the head commit's message names the build. Read it from the event file, which
+# has no size limit. A workflow_dispatch run has no head commit and sends no title. A long line is
+# cut, but keeps the pull request number that a squash merge puts at its end.
+title=$(jq -r '(.head_commit.message // "") | (split("\n")[0] // "") | sub("\\s+$"; "")
+  | if length <= 300 then . else .[0:280] + ((capture("(?<pr> \\(#[0-9]+\\))$").pr) // "") end' \
+  "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null) || title=''
+
 if ! body=$(jq -cn --argjson run_number "$GITHUB_RUN_NUMBER" --arg branch "$GITHUB_REF_NAME" \
-  --arg commit "$GITHUB_SHA" --arg state "$BUILD_STATE" --arg failed_job "$FAILED_JOB" \
-  '{run_number: $run_number, branch: $branch, commit: $commit, state: $state, failed_job: $failed_job}'); then
+  --arg commit "$GITHUB_SHA" --arg state "$BUILD_STATE" --arg failed_job "$FAILED_JOB" --arg title "$title" \
+  '{run_number: $run_number, branch: $branch, commit: $commit, state: $state, failed_job: $failed_job}
+    + if $title == "" then {} else {title: $title} end'); then
   echo "::warning::build report ($BUILD_STATE) was not sent: could not write the request"
   exit 0
 fi
@@ -20,6 +28,7 @@ if [[ -z $API_KEY ]]; then
   fi
   token_url="${API_URL%/}/v1/trust/token"
   audience=$(jq -rn --arg audience "${OIDC_AUDIENCE:-https://mkt.omniview.dev}" '$audience | @uri')
+  waited=''
   for try in 1 2 3; do
     # GitHub's token works once, so every try asks for a new one.
     id_token=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
@@ -36,6 +45,12 @@ if [[ -z $API_KEY ]]; then
     status=${response##*$'\n'}
     case $status in
       000 | 429 | 503) [[ $try == 3 ]] || sleep 1 ;;
+      404)
+        # A server that is still being replaced does not have the route yet.
+        [[ -z $waited ]] || break
+        waited=1
+        sleep 5
+        ;;
       *) break ;;
     esac
   done

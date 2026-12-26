@@ -31,6 +31,7 @@ export class MarketplaceAPI {
         method,
         headers: { 'X-API-Key': await this.credential.header(), 'Content-Type': 'application/json' },
         body: payload,
+        redirect: this.credential.redirect,
       });
       return { res, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
     };
