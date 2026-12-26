@@ -1,39 +1,51 @@
+import type { Credential } from './credential';
+
 // The runner reads a line of the log that starts with `::` as a command, so
 // server text is printed without line breaks.
 export function oneLine(text: string): string {
   return String(text).replace(/[\r\n]+/g, ' ');
 }
 
+export function problemMessage(json: Record<string, unknown>, status: number): string {
+  let msg = String(json.error || json.message || json.detail || `Request failed (${status})`);
+  if (json.code) msg += ` [${json.code}]`;
+  // The server usually repeats the hint in the message.
+  if (typeof json.hint === 'string' && !msg.includes(json.hint)) msg += `\n${json.hint}`;
+  return msg;
+}
+
 export class MarketplaceAPI {
   private baseUrl: string;
-  private apiKey: string;
+  private credential: Credential;
 
-  constructor(baseUrl: string, apiKey: string) {
+  constructor(baseUrl: string, credential: Credential) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
-    this.apiKey = apiKey;
+    this.credential = credential;
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const url = `${this.baseUrl}${path}`;
-    const headers: Record<string, string> = {
-      'X-API-Key': this.apiKey,
-      'Content-Type': 'application/json',
+    const payload = body != null ? JSON.stringify(body) : undefined;
+    const send = async () => {
+      const res = await fetch(url, {
+        method,
+        headers: { 'X-API-Key': await this.credential.header(), 'Content-Type': 'application/json' },
+        body: payload,
+      });
+      return { res, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
     };
 
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body != null ? JSON.stringify(body) : undefined,
-    });
-
-    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    let { res, json } = await send();
+    // Authentication runs before the request is handled, so it is safe to send it
+    // once more. A 401 without a code comes from a server that does not know run
+    // tokens yet; give the rollout a moment.
+    if (res.status === 401 && (!json.code || String(json.code).startsWith('run_token_')) &&
+      (await this.credential.renew(json.code ? 0 : 5000))) {
+      ({ res, json } = await send());
+    }
 
     if (!res.ok) {
-      let msg = String(json.error || json.message || json.detail || `Request failed (${res.status})`);
-      if (json.code) msg += ` [${json.code}]`;
-      // The server usually repeats the hint in the message.
-      if (typeof json.hint === 'string' && !msg.includes(json.hint)) msg += `\n${json.hint}`;
-      throw new Error(`API error ${res.status}: ${msg}`);
+      throw new Error(`API error ${res.status}: ${problemMessage(json, res.status)}`);
     }
 
     return ('data' in json ? json.data : json) as T;
@@ -101,8 +113,9 @@ export class MarketplaceAPI {
     });
   }
 
-  async submitForReview(submissionId: string): Promise<{ id: string; status: string }> {
-    return this.request('POST', `/v1/submissions/${submissionId}/submit`);
+  // artifacts maps each architecture to the SHA-256 of the file that was sent.
+  async submitForReview(submissionId: string, artifacts?: Record<string, string>): Promise<{ id: string; status: string }> {
+    return this.request('POST', `/v1/submissions/${submissionId}/submit`, artifacts && { artifacts });
   }
 
   async getSubmission(submissionId: string): Promise<{ id: string; status: string }> {

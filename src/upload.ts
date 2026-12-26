@@ -12,7 +12,7 @@ async function uploadOne(
   arch: string,
   api: MarketplaceAPI,
   submissionId: string
-): Promise<void> {
+): Promise<string> {
   const filename = `${pluginId}-${arch}.tar.gz`;
   const filePath = path.join(artifactPath, filename);
   const file = await fs.promises.open(filePath, 'r');
@@ -35,6 +35,7 @@ async function uploadOne(
         throw new Error(`Marketplace returned an invalid part URL count for ${arch}`);
       }
       const parts: { part_number: number; etag: string }[] = [];
+      const digest = createHash('sha256');
       console.log(`Uploading ${filename} (${(stat.size / 1024).toFixed(1)} KB) in ${partCount} part(s)...`);
       for (let i = 0; i < partCount; i++) {
         let url: URL;
@@ -52,6 +53,7 @@ async function uploadOne(
           if (bytesRead === 0) throw new Error(`Artifact changed during upload: ${filePath}`);
           offset += bytesRead;
         }
+        digest.update(body);
         const checksum = createHash('md5').update(body).digest('base64');
         let res: Response;
         try {
@@ -76,6 +78,7 @@ async function uploadOne(
       }
       await api.completeMultipart(submissionId, arch, uploadId, parts);
       console.log(`  Uploaded ${arch} successfully`);
+      return digest.digest('hex');
     } catch (err) {
       try {
         await api.abortMultipart(submissionId, arch, uploadId);
@@ -95,9 +98,11 @@ export async function uploadArtifacts(
   architectures: string[],
   api: MarketplaceAPI,
   submissionId: string
-): Promise<void> {
+): Promise<Record<string, string>> {
+  const digests: Record<string, string> = {};
   // Sequential artifacts and parts keep memory and concurrent requests bounded.
   for (const arch of architectures) {
-    await uploadOne(artifactPath, pluginId, arch, api, submissionId);
+    digests[arch] = await uploadOne(artifactPath, pluginId, arch, api, submissionId);
   }
+  return digests;
 }

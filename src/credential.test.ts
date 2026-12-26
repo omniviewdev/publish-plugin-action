@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, IncomingHttpHeaders } from 'node:http';
+import { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test, TestContext } from 'node:test';
+import { MarketplaceAPI } from './api';
+import { runCredential } from './credential';
+import { uploadArtifacts } from './upload';
+
+const requestToken = 'request-token-secret';
+const archs = ['linux_amd64', 'darwin_arm64'];
+const content = (arch: string) => `artifact for ${arch}`;
+
+type Request = { method: string; path: string; headers: IncomingHttpHeaders; body: Record<string, unknown> | undefined };
+type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
+
+// A marketplace and GitHub's ID token service in one. The nth ID token is
+// `jwt-secret-n` and the nth exchanged token `omni_st_secretn`. `answer`
+// overrides what a request would get.
+async function marketplace(t: TestContext, answer: (request: Request, seen: Request[]) => Answer | undefined = () => undefined) {
+  const requests: Request[] = [];
+  let ids = 0;
+  let tokens = 0;
+  const server = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const origin = `http://${req.headers.host}`;
+    const path = req.url!;
+    const reply = (a: Answer) => {
+      res.writeHead(a.status, { 'Content-Type': 'application/json', ...a.headers });
+      res.end(a.body === undefined ? '' : JSON.stringify(a.body));
+    };
+    if (path.startsWith('/idtoken')) {
+      assert.equal(req.headers.authorization, `Bearer ${requestToken}`);
+      assert.equal(new URL(path, origin).searchParams.get('audience'), 'https://mkt.omniview.dev');
+      return reply({ status: 200, body: { value: `jwt-secret-${++ids}` } });
+    }
+    if (path.startsWith('/part')) return reply({ status: 200, headers: { etag: '"part"' } });
+    const request = { method: req.method!, path, headers: req.headers, body: text ? JSON.parse(text) : undefined };
+    const custom = answer(request, requests);
+    requests.push(request);
+    if (custom) return reply(custom);
+    if (path === '/v1/trust/token') {
+      if (req.method === 'DELETE') return reply({ status: 204 });
+      return reply({ status: 201, body: { success: true, data: {
+        token: `omni_st_secret${++tokens}`, expires_at: new Date(Date.now() + 900_000).toISOString(),
+      } } });
+    }
+    if (path.endsWith('/multipart/init')) return reply({ status: 200, body: { upload_id: 'u', part_urls: [`${origin}/part`] } });
+    return reply({ status: 200, body: { data: { id: 'sub-1', status: 'pending_review' } } });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { origin, requests, idTokens: () => ids };
+}
+
+function artifacts(t: TestContext, names = archs): string {
+  const dir = mkdtempSync(join(tmpdir(), 'trust-action-'));
+  for (const arch of names) writeFileSync(join(dir, `plugin-${arch}.tar.gz`), content(arch));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function runAction(t: TestContext, origin: string, { key, oidc = true, files }: {
+  key?: string;
+  oidc?: boolean;
+  files?: string[];
+} = {}) {
+  const dir = artifacts(t, files);
+  writeFileSync(join(dir, 'output'), '');
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, NODE_PATH: resolve('node_modules'), GITHUB_OUTPUT: join(dir, 'output') };
+  const inputs: Record<string, string> = {
+    'api-url': origin, 'publisher-slug': 'publisher', 'plugin-id': 'plugin', version: '1.2.3-rc.1',
+    'artifact-path': dir, architectures: archs.join(','), ...(key ? { 'api-key': key } : {}),
+  };
+  for (const [name, value] of Object.entries(inputs)) env[`INPUT_${name.toUpperCase()}`] = value;
+  if (oidc) {
+    env.ACTIONS_ID_TOKEN_REQUEST_URL = `${origin}/idtoken?api-version=2`;
+    env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = requestToken;
+  }
+  const child = spawn(process.execPath, [join(__dirname, 'index.js')], { cwd: dir, env });
+  let log = '';
+  child.stdout.on('data', (chunk) => (log += chunk));
+  child.stderr.on('data', (chunk) => (log += chunk));
+  const [code] = await once(child, 'close');
+  return { code: code as number, log };
+}
+
+// The only line that may hold a secret is the one that masks it.
+function assertMasked(log: string, secrets: string[]) {
+  const lines = log.split(/\r?\n/);
+  for (const secret of secrets) {
+    const holding = lines.filter((line) => new RegExp(`${secret}(?![0-9A-Za-z])`).test(line));
+    assert.ok(holding.includes(`::add-mask::${secret}`), `${secret} is not masked:\n${log}`);
+    assert.deepEqual(holding.filter((line) => line !== `::add-mask::${secret}`), [], log);
+  }
+  assert.ok(!log.includes(requestToken), log);
+}
+
+const exchanges = (requests: Request[]) => requests.filter((r) => r.method === 'POST' && r.path === '/v1/trust/token');
+const revoked = (requests: Request[]) => requests.filter((r) => r.method === 'DELETE').map((r) => r.headers['x-api-key']);
+const digests = Object.fromEntries(archs.map((a) => [a, createHash('sha256').update(content(a)).digest('hex')]));
+
+test('publishes with OIDC only, sends the digests, masks and revokes', async (t) => {
+  const { origin, requests } = await marketplace(t);
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 0, log);
+  assert.deepEqual(exchanges(requests).map((r) => r.body), [{ token: 'jwt-secret-1', publisher: 'publisher', plugin: 'plugin' }]);
+  assert.equal(exchanges(requests)[0].headers['x-api-key'], undefined);
+  for (const r of requests.filter((r) => r.path !== '/v1/trust/token')) assert.equal(r.headers['x-api-key'], 'omni_st_secret1', r.path);
+  assert.deepEqual(requests.find((r) => r.path.endsWith('/submit'))!.body, { artifacts: digests });
+  assert.deepEqual(revoked(requests), ['omni_st_secret1']);
+  assert.equal(requests.at(-1)!.method, 'DELETE');
+  assertMasked(log, ['jwt-secret-1', 'omni_st_secret1']);
+  // Nothing is printed between asking for the tokens and masking them.
+  assert.ok(log.indexOf('::add-mask::omni_st_secret1') < log.indexOf('Publishing with a run token'), log);
+});
+
+test('publishes with a key only, without an exchange', async (t) => {
+  const { origin, requests } = await marketplace(t);
+  const { code, log } = await runAction(t, origin, { key: 'omni_pk_k', oidc: false });
+  assert.equal(code, 0, log);
+  assert.ok(requests.every((r) => r.headers['x-api-key'] === 'omni_pk_k'), requests.map((r) => r.path).join('\n'));
+  assert.deepEqual(exchanges(requests), []);
+  assert.deepEqual(revoked(requests), []);
+  assert.deepEqual(requests.find((r) => r.path.endsWith('/submit'))!.body, { artifacts: digests });
+  assert.doesNotMatch(log, /without an API key/);
+});
+
+test('uses the key when the job could also exchange, and says so', async (t) => {
+  const { origin, requests, idTokens } = await marketplace(t);
+  const { code, log } = await runAction(t, origin, { key: 'omni_pk_k' });
+  assert.equal(code, 0, log);
+  assert.match(log, /This job can publish without an API key\. Remove `api-key`\./);
+  assert.equal(idTokens(), 0);
+  assert.deepEqual(exchanges(requests), []);
+  assert.ok(requests.every((r) => r.headers['x-api-key'] === 'omni_pk_k'));
+});
+
+test('fails with neither a key nor id-token', async (t) => {
+  const { origin, requests } = await marketplace(t);
+  const { code, log } = await runAction(t, origin, { oidc: false });
+  assert.equal(code, 1);
+  assert.match(log, /::error::Give this job `permissions: id-token: write`, or set `api-key`\./);
+  assert.deepEqual(requests, []);
+});
+
+test('renews after an expired run token and repeats that request once', async (t) => {
+  let refused = false;
+  const { origin, requests } = await marketplace(t, (r) => {
+    if (refused || !r.path.endsWith('/multipart/init') || r.body!.architecture !== archs[1]) return;
+    refused = true;
+    return { status: 401, body: { code: 'run_token_expired', message: 'Exchange a new token.' } };
+  });
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 0, log);
+  const inits = requests.filter((r) => r.path.endsWith('/multipart/init') && r.body!.architecture === archs[1]);
+  assert.deepEqual(inits.map((r) => r.headers['x-api-key']), ['omni_st_secret1', 'omni_st_secret2']);
+  assert.deepEqual(exchanges(requests).map((r) => r.body!.token), ['jwt-secret-1', 'jwt-secret-2']);
+  assert.deepEqual(revoked(requests), ['omni_st_secret1', 'omni_st_secret2']);
+  assertMasked(log, ['jwt-secret-1', 'jwt-secret-2', 'omni_st_secret1', 'omni_st_secret2']);
+});
+
+test('waits and tries once more after a 401 without a code', async (t) => {
+  let refused = false;
+  const { origin, requests } = await marketplace(t, (r) => {
+    if (refused || !r.path.endsWith('/submissions')) return;
+    refused = true;
+    return { status: 401, body: { message: 'invalid API key' } };
+  });
+  const started = Date.now();
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 0, log);
+  assert.ok(Date.now() - started >= 5000, 'did not wait');
+  assert.equal(requests.filter((r) => r.path.endsWith('/submissions')).length, 2);
+  assert.equal(exchanges(requests).length, 2);
+});
+
+for (const [name, key, body, tries] of [
+  ['a run token that stays refused', undefined, { code: 'run_token_invalid', message: 'no' }, 2],
+  ['a 401 with another code', undefined, { code: 'api_key_refused', message: 'no' }, 1],
+  ['a refused API key', 'omni_pk_k', { message: 'no' }, 1],
+] as const) {
+  test(`fails after ${tries} request(s) for ${name}`, async (t) => {
+    const { origin, requests } = await marketplace(t, (r) =>
+      r.path.endsWith('/submissions') ? { status: 401, body } : undefined);
+    const { code, log } = await runAction(t, origin, { key });
+    assert.equal(code, 1);
+    assert.match(log, /API error 401: no/);
+    assert.equal(requests.filter((r) => r.path.endsWith('/submissions')).length, tries);
+  });
+}
+
+const unavailable = { status: 503, headers: { 'Retry-After': '0' }, body: { code: 'trust_issuer_unavailable', message: 'Try again.' } };
+
+for (const status of [503, 429]) {
+  test(`exchanges again after ${status}, with a new GitHub token`, async (t) => {
+    const { origin, requests } = await marketplace(t, (r, seen) =>
+      r.method === 'POST' && r.path === '/v1/trust/token' && !exchanges(seen).length ? { ...unavailable, status } : undefined);
+    const { code, log } = await runAction(t, origin);
+    assert.equal(code, 0, log);
+    assert.deepEqual(exchanges(requests).map((r) => r.body!.token), ['jwt-secret-1', 'jwt-secret-2']);
+    assertMasked(log, ['jwt-secret-1', 'jwt-secret-2', 'omni_st_secret1']);
+  });
+}
+
+for (const [name, answer, tries, shown] of [
+  ['three 503 answers', unavailable, 3, /API error 503: Try again\. \[trust_issuer_unavailable\]/],
+  ['a refusal', { status: 403, body: { code: 'trust_not_matched', message: 'No trusted workflow matches.', hint: 'Add it under Trust.' } }, 1,
+    /API error 403: No trusted workflow matches\. \[trust_not_matched\]%0AAdd it under Trust\./],
+  ['an unauthorized answer', { status: 401, body: { code: 'trust_token_invalid', message: 'Not valid.' } }, 1, /API error 401: Not valid\./],
+  ['a success without a token', { status: 201, body: { data: {} } }, 1, /returned no usable token/],
+  ['a token with a line break', { status: 201, body: { data: { token: 'omni_st_bad\nvalue', expires_at: '2030-01-01T00:00:00Z' } } }, 1,
+    /returned no usable token/],
+  ['a redirect', { status: 307, headers: { Location: '/elsewhere' } }, 3, /could not be reached/],
+] as const) {
+  test(`fails the exchange on ${name}`, async (t) => {
+    const { origin, requests } = await marketplace(t, (r) => (r.path === '/v1/trust/token' ? answer : undefined));
+    const { code, log } = await runAction(t, origin);
+    assert.equal(code, 1, log);
+    assert.match(log, shown);
+    assert.equal(requests.length, tries, requests.map((r) => r.path).join('\n'));
+    assert.ok(requests.every((r) => r.path === '/v1/trust/token'));
+    assert.doesNotMatch(log.replace(/^::add-mask::.*$/gm, ''), /jwt-secret|omni_st_/);
+  });
+}
+
+for (const [name, revoke] of [['revoke succeeds', 204], ['revoke fails too', 500]] as const) {
+  test(`revokes the token after a failed publish when ${name}`, async (t) => {
+    const { origin, requests } = await marketplace(t, (r) => (r.method === 'DELETE' ? { status: revoke } : undefined));
+    const { code, log } = await runAction(t, origin, { files: [] });
+    assert.equal(code, 1);
+    assert.match(log, /::error::ENOENT/);
+    assert.deepEqual(revoked(requests), ['omni_st_secret1']);
+  });
+}
+
+test('renews between two architectures when the token runs low', async (t) => {
+  let now = Date.parse('2026-01-01T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const { origin, requests } = await marketplace(t, (r, seen) => {
+    // The first upload takes long enough to leave less than two minutes.
+    if (r.path.endsWith('/multipart/complete') && r.body!.architecture === archs[0]) now += 800_000;
+    if (r.method === 'POST' && r.path === '/v1/trust/token') {
+      const n = exchanges(seen).length + 1;
+      return { status: 201, body: { data: { token: `omni_st_secret${n}`, expires_at: new Date(now + 900_000).toISOString() } } };
+    }
+    return undefined;
+  });
+  const env = { ...process.env };
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = `${origin}/idtoken?api-version=2`;
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = requestToken;
+  t.after(() => { process.env = env; });
+
+  const credential = runCredential({ apiUrl: `${origin}/`, audience: 'https://mkt.omniview.dev', publisher: 'publisher', plugin: 'plugin' });
+  const sent = await uploadArtifacts(artifacts(t), 'plugin', archs, new MarketplaceAPI(origin, credential), 'sub-1');
+  await credential.end();
+  assert.deepEqual(sent, digests);
+  assert.deepEqual(
+    requests.filter((r) => r.path.includes('/multipart/')).map((r) => `${r.body!.architecture} ${r.headers['x-api-key']}`),
+    // The clock moves as the first completion arrives, after its token was chosen.
+    [`${archs[0]} omni_st_secret1`, `${archs[0]} omni_st_secret1`, `${archs[1]} omni_st_secret2`, `${archs[1]} omni_st_secret2`]);
+  assert.deepEqual(revoked(requests), ['omni_st_secret1', 'omni_st_secret2']);
+});
