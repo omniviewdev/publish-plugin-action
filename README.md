@@ -3,6 +3,40 @@
 Upload a built plugin to the Omniview Marketplace and submit it for review.
 `action.yml` lists every input.
 
+## Publish without an API key
+
+Add your workflow under **Trust** in the marketplace, then give the publish job
+`id-token: write`. No secret is stored in the repository.
+
+```yaml
+publish:
+  runs-on: [your-runner]
+  permissions:
+    contents: read
+    id-token: write # the marketplace checks this run
+  steps:
+    # ... checkout and build, or download what another job built
+    - uses: omniviewdev/publish-plugin-action@main
+      with:
+        publisher-slug: your-publisher
+        plugin-id: your-plugin
+        version: ${{ github.ref_name }}
+        changelog-file: release-notes/${{ github.ref_name }}.md
+        artifact-path: artifacts
+        architectures: darwin_arm64,linux_amd64
+```
+
+The action exchanges the job's GitHub OIDC token for a token that works for this
+plugin and this run for 15 minutes, gets a new one when it runs out, and revokes
+it at the end. Where you can, publish in a job of its own without a cache or a
+checkout: any step of a job with `id-token: write` can ask GitHub for a token.
+
+The token goes to `api-url`, so set that only to your marketplace.
+`oidc-audience` is separate from it and stays `https://mkt.omniview.dev` unless
+the marketplace says otherwise.
+
+## Publish with an API key
+
 ```yaml
 - uses: omniviewdev/publish-plugin-action@main
   with:
@@ -10,10 +44,20 @@ Upload a built plugin to the Omniview Marketplace and submit it for review.
     publisher-slug: your-publisher
     plugin-id: your-plugin
     version: ${{ github.ref_name }}
-    changelog-file: release-notes/${{ github.ref_name }}.md
     artifact-path: artifacts
     architectures: darwin_arm64,linux_amd64
+    changelog-file: release-notes/${{ github.ref_name }}.md
 ```
+
+## Move from a key to a trusted workflow
+
+1. Add the trusted workflow in the marketplace.
+2. Add `id-token: write` to the publish job and publish one channel build. While
+   `api-key` is set, the action still uses the key.
+3. Remove `api-key` and publish again.
+4. Check that the version's page says "Published from".
+5. Turn on "Only trusted workflows can publish" for the plugin.
+6. Revoke the key and delete the repository secret.
 
 ## Release notes
 
@@ -41,6 +85,25 @@ file from the tagged commit, so commit the notes before you tag.
 too. There `changelog-file` is relative to `plugin-path`. Its release notes check
 runs after the UI and binaries are built and before anything is uploaded.
 
+To call it without a key, leave the `api-key` secret out and grant the calling
+job the two permissions. The trust then names this file as the called workflow,
+`omniviewdev/publish-plugin-action/.github/workflows/build-and-publish.yml`.
+
+```yaml
+publish:
+  permissions:
+    contents: read
+    id-token: write
+  uses: omniviewdev/publish-plugin-action/.github/workflows/build-and-publish.yml@main
+  with:
+    publisher-slug: your-publisher
+    plugin-id: your-plugin
+    version: ${{ github.ref_name }}
+```
+
+It builds and publishes in one job, so your build steps could also ask for a
+token.
+
 It also refuses archives that would publish source: a `*.map` file, an inline
 source map, source content, a script under `assets/` with its own comments, or a
 binary that names the commit it was built from. A plugin whose source is public
@@ -57,11 +120,11 @@ with `failed`, `cancelled` or `finished`. `failed-job` goes with `failed` only:
 ```yaml
 report-start:
   runs-on: ubuntu-latest
-  permissions: {}
+  permissions:
+    id-token: write # with api-key instead, use `permissions: {}`
   steps:
     - uses: omniviewdev/publish-plugin-action/report-build@main
       with:
-        api-key: ${{ secrets.OMNIVIEW_API_KEY }}
         publisher-slug: your-publisher
         plugin-id: your-plugin
         state: building
@@ -71,4 +134,4 @@ A report never fails the job. Each try stops after 10 seconds, and there are at
 most three. A report that does not get through leaves a warning with the HTTP
 status, or a notice for 404. A run for a tag sends nothing. Put reports in their
 own jobs that no other job needs, so a release never waits for one and build
-steps never see the API key.
+steps never see the key or a token.
