@@ -28,8 +28,11 @@ if [[ -z $API_KEY ]]; then
   fi
   token_url="${API_URL%/}/v1/trust/token"
   audience=$(jq -rn --arg audience "${OIDC_AUDIENCE:-https://mkt.omniview.dev}" '$audience | @uri')
-  waited=''
-  for try in 1 2 3; do
+  # A server that is still being replaced does not have the route yet.
+  old_server_waits=(5 10 10 15)
+  try=1
+  old=0
+  while :; do
     # GitHub's token works once, so every try asks for a new one.
     id_token=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
       curl -s --max-time "${REPORT_TIMEOUT:-10}" -H @- "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" |
@@ -44,12 +47,14 @@ if [[ -z $API_KEY ]]; then
         -H 'Content-Type: application/json' --data-binary @- "$token_url") || response=$'\n000'
     status=${response##*$'\n'}
     case $status in
-      000 | 429 | 503) [[ $try == 3 ]] || sleep 1 ;;
+      000 | 429 | 503)
+        ((try++ < 3)) || break
+        sleep 1
+        ;;
       404)
-        # A server that is still being replaced does not have the route yet.
-        [[ -z $waited ]] || break
-        waited=1
-        sleep 5
+        code=$(printf '%s' "${response%$'\n'*}" | jq -r '.code // empty' 2>/dev/null)
+        [[ -z $code && $old -lt ${#old_server_waits[@]} ]] || break
+        sleep "${old_server_waits[old++]}"
         ;;
       *) break ;;
     esac

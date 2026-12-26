@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
+import { setTimeout as sleep } from 'timers/promises';
 import { TextDecoder } from 'util';
 import { MarketplaceAPI, oneLine } from './api';
 import { apiKeyCredential, Credential, runCredential } from './credential';
@@ -35,7 +36,22 @@ function chooseCredential(apiUrl: string, publisher: string, plugin: string): Cr
   }
   // Never taken from api-url, which may be a private address of the marketplace.
   const audience = core.getInput('oidc-audience') || 'https://mkt.omniview.dev';
-  return runCredential({ apiUrl, audience, publisher, plugin });
+  const credential = runCredential({ apiUrl, audience, publisher, plugin });
+  revokeOnCancel(credential);
+  return credential;
+}
+
+// A cancelled job gets SIGINT, then SIGTERM 7.5 seconds later, and `finally`
+// does not run. The revoke gets two seconds.
+function revokeOnCancel(credential: Credential): void {
+  let ending = false;
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    process.on(signal, () => {
+      if (ending) return;
+      ending = true;
+      void Promise.race([credential.end(), sleep(2000)]).finally(() => process.exit(code));
+    });
+  }
 }
 
 async function run(): Promise<void> {

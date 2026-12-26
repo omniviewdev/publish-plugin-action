@@ -1,10 +1,12 @@
 import * as core from '@actions/core';
-import { setTimeout as sleep } from 'timers/promises';
+import { setTimeout as delay } from 'timers/promises';
 import { oneLine, problemMessage } from './api';
 
 // A run token is replaced when less than this is left of it.
 const RENEW_BEFORE_MS = 120_000;
 const EXCHANGE_TRIES = 3;
+// A rollout takes a while, and until it ends an exchange can reach an old server.
+const OLD_SERVER_WAITS_MS = [5000, 10000, 10000, 15000];
 
 /** What the action sends in the X-API-Key header. */
 export interface Credential {
@@ -22,18 +24,21 @@ export function apiKeyCredential(key: string): Credential {
 }
 
 /** A short-lived token that the marketplace exchanges for the job's GitHub OIDC token. */
-export function runCredential({ apiUrl, audience, publisher, plugin }: {
+export function runCredential({ apiUrl, audience, publisher, plugin, sleep = delay }: {
   apiUrl: string;
   audience: string;
   publisher: string;
   plugin: string;
+  sleep?: (ms: number) => Promise<unknown>;
 }): Credential {
   const url = `${apiUrl.replace(/\/$/, '')}/v1/trust/token`;
   const issued: string[] = [];
   let current: { token: string; expiresAt: number } | undefined;
+  let pending: Promise<{ token: string; expiresAt: number }> | undefined;
+  let ended = false;
 
   async function exchange(): Promise<{ token: string; expiresAt: number }> {
-    let waited = false;
+    let old = 0;
     for (let attempt = 1; ; attempt++) {
       // GitHub's token works once, so every try asks for a new one.
       const idToken = await core.getIDToken(audience);
@@ -68,10 +73,10 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
         issued.push(token);
         return { token, expiresAt };
       }
-      // A server that is still being replaced does not have the route yet.
-      if (res.status === 404 && !waited) {
-        waited = true;
-        await sleep(5000);
+      // An old server does not have the route. Its waits are not counted as tries.
+      if (res.status === 404 && !json.code && old < OLD_SERVER_WAITS_MS.length) {
+        await sleep(OLD_SERVER_WAITS_MS[old++]);
+        attempt--;
         continue;
       }
       if ((res.status === 503 || res.status === 429) && attempt < EXCHANGE_TRIES) {
@@ -84,11 +89,23 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
   }
 
   async function header(): Promise<string> {
-    if (!current || current.expiresAt - Date.now() < RENEW_BEFORE_MS) {
-      current = await exchange();
+    if (!ended && (!current || current.expiresAt - Date.now() < RENEW_BEFORE_MS)) {
+      pending = exchange();
+      current = await pending;
       core.info(`Publishing with a run token until ${oneLine(new Date(current.expiresAt).toISOString())}`);
     }
+    if (ended || !current) throw new Error('The run is ending; its token is revoked');
     return current.token;
+  }
+
+  async function revoke(): Promise<void> {
+    // The token expires by itself, so a failure here changes nothing for the run.
+    await Promise.all(issued.splice(0).map((token) => fetch(url, {
+      method: 'DELETE',
+      headers: { 'X-API-Key': token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => {})));
   }
 
   return {
@@ -102,16 +119,10 @@ export function runCredential({ apiUrl, audience, publisher, plugin }: {
       return true;
     },
     async end() {
+      ended = true;
       current = undefined;
-      for (const token of issued.splice(0)) {
-        // The token expires by itself, so a failure here changes nothing for the run.
-        await fetch(url, {
-          method: 'DELETE',
-          headers: { 'X-API-Key': token },
-          redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
-        }).catch(() => {});
-      }
+      // Revoke what is known now, then what an exchange still under way brings.
+      await Promise.all([revoke(), pending?.catch(() => {}).then(revoke)]);
     },
   };
 }

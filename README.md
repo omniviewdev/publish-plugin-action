@@ -28,7 +28,8 @@ publish:
 
 The action exchanges the job's GitHub OIDC token for a token that works for this
 plugin and this run for 15 minutes, gets a new one when it runs out, and revokes
-it at the end. Where you can, publish in a job of its own without a cache or a
+it at the end, also when the job is cancelled. Re-running a cancelled job
+continues the draft that it left. Where you can, publish in a job of its own without a cache or a
 checkout: any step of a job with `id-token: write` can ask GitHub for a token.
 
 The token goes to `api-url`, so set that only to your marketplace.
@@ -131,7 +132,8 @@ report-start:
 ```
 
 A report never fails the job. Each try stops after 10 seconds, and there are at
-most three. A report that does not get through leaves a warning with the HTTP
+most three. Without a key, an exchange that reaches a server without the route
+(404 during a rollout) is tried up to four more times over 40 seconds. A report that does not get through leaves a warning with the HTTP
 status, or a notice for 404. A run for a tag sends nothing. Put reports in their
 own jobs that no other job needs, so a release never waits for one and build
 steps never see the key or a token.

@@ -38,6 +38,11 @@ async function run(t: TestContext, statuses: number[], env: Record<string, strin
     writeFileSync(join(dir, command), `#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$ARGS_FILE"\nPATH=$REAL_PATH exec ${command} "$@"\n`);
     chmodSync(join(dir, command), 0o755);
   }
+  // Waits are recorded, not sat through.
+  const sleeps = join(dir, 'sleeps');
+  writeFileSync(sleeps, '');
+  writeFileSync(join(dir, 'sleep'), `#!/usr/bin/env bash\necho "$1" >> "${sleeps}"\n`);
+  chmodSync(join(dir, 'sleep'), 0o755);
   writeFileSync(args, '');
   t.after(() => {
     server.closeAllConnections();
@@ -64,7 +69,7 @@ async function run(t: TestContext, statuses: number[], env: Record<string, strin
   assert.ok(!readFileSync(args, 'utf8').includes(key), 'key on the curl command line');
   assert.doesNotMatch(readFileSync(args, 'utf8'), /request-secret|jwt-secret|omni_st_/, 'token on a command line');
   assert.doesNotMatch(log.replace(/^::add-mask::.*$/gm, ''), /request-secret|jwt-secret|omni_st_/);
-  return { requests, log };
+  return { requests, log, slept: readFileSync(sleeps, 'utf8').split('\n').filter(Boolean).map(Number) };
 }
 
 const keyless = {
@@ -121,19 +126,20 @@ for (const [name, answer, tries, shown] of [
   });
 }
 
-test('waits and exchanges once more after 404 from an old server', async (t) => {
-  const started = Date.now();
-  const { requests } = await run(t, [200], keyless, trust([404, {}], issued));
-  assert.ok(Date.now() - started >= 5000, 'did not wait');
-  assert.equal(requests.filter((r) => r.method === 'POST').length, 2);
-  assert.ok(shape(requests).includes(put));
-});
-
-test('exits 0 after a second 404 from the exchange', async (t) => {
-  const { requests, log } = await run(t, [200], keyless, trust([404, {}]));
-  assert.equal(requests.filter((r) => r.url === '/v1/trust/token').length, 2);
-  assert.match(log, /token exchange failed: HTTP 404/);
-});
+const oldPod: Reply = [404, {}];
+for (const [name, replies, waits, sends] of [
+  ['old pods answer four times', [oldPod, oldPod, oldPod, oldPod, issued], [5, 10, 10, 15], true],
+  ['old pods answer every time', [oldPod], [5, 10, 10, 15], false],
+  ['the 404 has a code', [[404, { code: 'not_found' }] as Reply], [], false],
+] as const) {
+  test(`exchange after 404 when ${name}`, async (t) => {
+    const { requests, log, slept } = await run(t, [200], keyless, trust(...replies));
+    assert.deepEqual(slept, [...waits]);
+    assert.equal(requests.filter((r) => r.method === 'POST').length, waits.length + 1);
+    assert.equal(shape(requests).includes(put), sends);
+    if (!sends) assert.match(log, /token exchange failed: HTTP 404/);
+  });
+}
 
 test('exits 0 when the exchange never answers', async (t) => {
   const { requests, log } = await run(t, [200], { ...keyless, REPORT_TIMEOUT: '1' }, trust([0, '']));

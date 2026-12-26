@@ -14,6 +14,12 @@ export function problemMessage(json: Record<string, unknown>, status: number): s
   return msg;
 }
 
+export class APIError extends Error {
+  constructor(status: number, readonly body: Record<string, unknown>) {
+    super(`API error ${status}: ${problemMessage(body, status)}`);
+  }
+}
+
 export class MarketplaceAPI {
   private baseUrl: string;
   private credential: Credential;
@@ -46,7 +52,7 @@ export class MarketplaceAPI {
     }
 
     if (!res.ok) {
-      throw new Error(`API error ${res.status}: ${problemMessage(json, res.status)}`);
+      throw new APIError(res.status, json);
     }
 
     return ('data' in json ? json.data : json) as T;
@@ -75,7 +81,9 @@ export class MarketplaceAPI {
       ['min-ide-version', 'min_ide_version', minIdeVersion],
       ['max-ide-version', 'max_ide_version', maxIdeVersion],
     ].filter(([, , value]) => value) as [input: string, field: string, value: string][];
-    const submission = await this.request<{ id: string } & Record<string, unknown>>(
+    type Submission = { id: string } & Record<string, unknown>;
+    let resumed = false;
+    const submission = await this.request<Submission>(
       'POST',
       `/v1/publishers/${publisherSlug}/submissions`,
       {
@@ -84,9 +92,23 @@ export class MarketplaceAPI {
         ...Object.fromEntries(persisted.map(([, field, value]) => [field, value])),
         ...(channel ? { channel } : {}),
       }
-    );
+    ).catch((error: unknown) => {
+      // An earlier attempt of this run left a draft, and the server lets this one finish it.
+      const body = error instanceof APIError ? error.body : {};
+      const id = body.submission_id;
+      if (body.code !== 'active_submission_exists' || body.resumable !== true ||
+        typeof id !== 'string' || !/^[0-9A-Za-z_-]+$/.test(id)) {
+        throw error;
+      }
+      resumed = true;
+      console.log(`Continuing the draft of an earlier attempt: ${id}`);
+      return this.request<Submission>('GET', `/v1/submissions/${id}`);
+    });
     for (const [input, field, value] of persisted) {
       if (submission[field] !== value) {
+        if (resumed) {
+          throw new Error(`The draft of an earlier attempt has another ${input}. Withdraw it and publish again.`);
+        }
         throw new Error(
           `Marketplace did not persist the requested ${input}; publishing stopped before artifact upload. ` +
             `Use a marketplace server that supports ${field}.`
