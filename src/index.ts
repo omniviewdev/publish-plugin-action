@@ -108,14 +108,20 @@ async function run(): Promise<void> {
     core.setOutput('submission-id', submissionId);
     core.info(`  Submission created: ${oneLine(submissionId)}`);
 
-    // Step 2: Upload artifacts using bounded multipart requests
-    core.info('Uploading artifacts...');
-    const digests = await uploadArtifacts(artifactPath, pluginId, architectures, api, submissionId);
+    let status: string;
+    if (submission.sent) {
+      status = String(submission.status);
+      core.info(`  It was already sent; its status is ${oneLine(status)}`);
+    } else {
+      // Step 2: Upload artifacts using bounded multipart requests
+      core.info('Uploading artifacts...');
+      const digests = await uploadArtifacts(artifactPath, pluginId, architectures, api, submissionId);
 
-    // Step 3: Submit for review
-    core.info('Submitting for review...');
-    const result = await api.submitForReview(submissionId, digests);
-    core.info(`  Submission status: ${oneLine(result.status)}`);
+      // Step 3: Submit for review
+      core.info('Submitting for review...');
+      ({ status } = await api.submitForReview(submissionId, digests));
+      core.info(`  Submission status: ${oneLine(status)}`);
+    }
 
     // Step 4: Optionally poll for approval
     if (waitForApproval) {
@@ -128,7 +134,7 @@ async function run(): Promise<void> {
         core.info(`Submission ${finalStatus}`);
       }
     } else {
-      core.setOutput('status', result.status);
+      core.setOutput('status', status);
       core.info('Submission submitted for review. Use wait-for-approval to poll for result.');
     }
   } catch (error) {

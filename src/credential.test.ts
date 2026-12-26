@@ -409,3 +409,11 @@ test('does not continue a draft with other release notes', async (t) => {
     /draft of an earlier attempt has another changelog/);
   assert.ok(!requests.some((r) => r.path.includes('/multipart/')));
 });
+
+test('does not upload again to an earlier submission that is already sent', async (t) => {
+  const { origin, requests } = await marketplace(t, earlierDraft({ status: 'pending_review' }));
+  const { code, log } = await runAction(t, origin);
+  assert.equal(code, 0, log);
+  assert.match(log, /already sent; its status is pending_review/);
+  assert.ok(!requests.some((r) => r.path.includes('/multipart/') || r.path.endsWith('/submit')));
+});
