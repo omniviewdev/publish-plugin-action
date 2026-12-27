@@ -38,6 +38,8 @@ runs:
       with:
         go-version-file: ${{ steps.plan.outputs.go-file }}
         go-version: ${{ steps.plan.outputs.go-version }}
+        # A runner of your own keeps its caches: saving and restoring over them costs minutes.
+        cache: ${{ runner.environment == 'github-hosted' }}
         cache-dependency-path: |
           ${{ inputs.path }}/go.sum
           ${{ inputs.path }}/tools/ov/go.sum
@@ -52,7 +54,7 @@ runs:
       with:
         node-version: ${{ steps.plan.outputs.node-version }}
         node-version-file: ${{ steps.plan.outputs.node-file }}
-        cache: ${{ steps.plan.outputs.lock != '' && 'pnpm' || '' }}
+        cache: ${{ steps.plan.outputs.lock != '' && runner.environment == 'github-hosted' && 'pnpm' || '' }}
         cache-dependency-path: ${{ steps.plan.outputs.lock }}
 
     - id: ov
