@@ -34,7 +34,7 @@ function check(t: TestContext, stdout: string, status: number, env: Record<strin
   help = '--publish') {
   const dir = folder(t, { out: stdout, err: stderr });
   program(join(dir, 'ov'), `case "$*" in *--help*) echo '${help}'; exit 0;; esac
-printf '%s\\n' "$@" > '${dir}/args'; cat '${dir}/out'; cat '${dir}/err' >&2; exit ${status}`);
+env > '${dir}/env'; printf '%s\\n' "$@" > '${dir}/args'; cat '${dir}/out'; cat '${dir}/err' >&2; exit ${status}`);
   writeFileSync(join(dir, 'output'), '');
   writeFileSync(join(dir, 'summary'), '');
   const run = spawnSync(process.execPath, [script('check.js')], { encoding: 'utf8', env: {
@@ -45,6 +45,7 @@ printf '%s\\n' "$@" > '${dir}/args'; cat '${dir}/out'; cat '${dir}/err' >&2; exi
     status: run.status, stdout: run.stdout,
     lines: commands(run.stdout),
     args: () => readFileSync(join(dir, 'args'), 'utf8').trim().split('\n'),
+    env: () => readFileSync(join(dir, 'env'), 'utf8'),
     output: readFileSync(join(dir, 'output'), 'utf8'), summary: readFileSync(join(dir, 'summary'), 'utf8'),
   };
 }
@@ -110,6 +111,15 @@ test('--source-maps is passed to an ov that has it', (t) => {
   }
 });
 
+// The check runs the plugin's tests, in a job that may hold the right to publish.
+test('the plugin\'s programs are not handed what asks GitHub for a token', (t) => {
+  const run = check(t, report([]), 0,
+    { ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'secret', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token', KEEP: 'kept' });
+  assert.equal(run.status, 0);
+  assert.doesNotMatch(run.env(), /ACTIONS_ID_TOKEN_REQUEST/);
+  assert.match(run.env(), /^KEEP=kept$/m);
+});
+
 test('what is no clean report never passes', (t) => {
   const cases: [string, number, number, RegExp][] = [
     [report([{ stage: 'go', rule: 'go.vet', severity: 'error', message: 'v' }]), 0, 1, /title=go\.vet/],
@@ -169,36 +179,50 @@ test('the tools are those that the files of the plugin name', (t) => {
 });
 
 // Runs ov.sh with a go and a git that only write down what they are asked.
-function ov(t: TestContext, files: Record<string, string>, pinnedHelp: string) {
+function ov(t: TestContext, files: Record<string, string>, pinnedHelp: string, sourceMaps = 'false') {
   const dir = folder(t, { ...files, output: '', calls: '' });
   program(join(dir, 'bin/go'), `echo "go $*" >> '${dir}/calls'
 case "$1" in
 env) exit 0 ;;
-list) echo v9.9.9 ;;
+list) case "$*" in *Dir*) echo '${dir}/module' ;; *) echo v9.9.9 ;; esac ;;
+mod) echo "sumdb=$GOSUMDB private=$GOPRIVATE nosumdb=$GONOSUMDB" >> '${dir}/calls' ;;
 build) while [ "$1" != -o ]; do shift; done
   if grep -q 'go build -C ./tools/ov' <(tail -n 1 '${dir}/calls'); then help='${pinnedHelp}'; else help='--publish'; fi
   mkdir -p "$(dirname "$2")"; printf '#!/usr/bin/env bash\\necho "%s"\\n' "$help" > "$2"; chmod +x "$2" ;;
 esac`);
-  program(join(dir, 'bin/git'), `echo "git $*" >> '${dir}/calls'`);
   const run = spawnSync('bash', [script('ov.sh')], { cwd: dir, encoding: 'utf8', env: {
     PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, PLUGIN_PATH: '.', RUNNER_TEMP: join(dir, 'temp'),
-    GITHUB_OUTPUT: join(dir, 'output'),
+    GITHUB_OUTPUT: join(dir, 'output'), SOURCE_MAPS: sourceMaps,
+    // A runner's own settings must not keep the release from being checked.
+    GOSUMDB: 'off', GOPRIVATE: 'github.com/omniviewdev/*', GONOSUMDB: 'github.com',
   } });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(readFileSync(join(dir, 'output'), 'utf8'), `ov=${join(dir, 'temp')}/ov/ov\n`);
   return { stdout: run.stdout, calls: readFileSync(join(dir, 'calls'), 'utf8') };
 }
 
+// The release is taken as a module, which the checksum database vouches for, and not as a clone of a tag.
+const newest = /go mod download github\.com\/omniviewdev\/plugin-sdk@v9\.9\.9\nsumdb=sum\.golang\.org private= nosumdb=\n(.*\n)*go build -C .*\/module -o /;
+
 test('ov is the one that tools/ov pins, else the newest release', (t) => {
   const pinned = ov(t, { 'tools/ov/go.mod': 'module x\n' }, '--publish');
   assert.match(pinned.calls, /go build -C \.\/tools\/ov .*github\.com\/omniviewdev\/plugin-sdk\/cmd\/ov/);
-  assert.doesNotMatch(pinned.calls, /git clone/);
+  assert.doesNotMatch(pinned.calls, /go mod download/);
 
   const none = ov(t, {}, '');
-  assert.match(none.calls, /git clone .*--branch v9\.9\.9 https:\/\/github\.com\/omniviewdev\/plugin-sdk /);
+  assert.match(none.calls, newest);
   assert.doesNotMatch(none.stdout, /::warning/);
 
   const old = ov(t, { 'tools/ov/go.mod': 'module x\n' }, 'Use: ov plugin [command]');
-  assert.match(old.calls, /git clone .*--branch v9\.9\.9/);
+  assert.match(old.calls, newest);
   assert.match(old.stdout, /^::warning file=tools\/ov\/go\.mod::/m);
+});
+
+test('a pinned ov that cannot check a build with source maps is not used for one', (t) => {
+  const without = ov(t, { 'tools/ov/go.mod': 'module x\n' }, '--publish', 'true');
+  assert.match(without.calls, newest);
+  assert.match(without.stdout, /^::warning file=tools\/ov\/go\.mod::/m);
+
+  const has = ov(t, { 'tools/ov/go.mod': 'module x\n' }, '--publish --source-maps', 'true');
+  assert.doesNotMatch(has.calls, /go mod download/);
 });

@@ -170,6 +170,8 @@ jobs:
             echo "::error::The plugin-id input and the id in plugin.yaml differ."
             exit 1
           fi
+          # Packing runs the plugin's binary to ask what it serves: it gets nothing to ask GitHub for a token with.
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           args=(plugin pack --dir "$PLUGIN_PATH" --version "$VERSION" --out "$RUNNER_TEMP/archives")
           [ ! -d "$RUNNER_TEMP/binaries" ] || args+=(--binaries "$RUNNER_TEMP/binaries")
           [ "$SOURCE_MAPS" != true ] || args+=(--source-maps)
@@ -178,7 +180,11 @@ jobs:
           mkdir -p "$PLUGIN_PATH/artifacts"
           IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
           for target in "${ARCHS[@]}"; do
-            cp "$RUNNER_TEMP/archives/${PLUGIN_ID}-${target// /}.tar.gz" "$PLUGIN_PATH/artifacts/"
+            name="${PLUGIN_ID}-${target// /}.tar.gz"
+            packed="$RUNNER_TEMP/archives/$name"
+            # A plugin with no backend has one archive for every platform.
+            [ -f "$packed" ] || packed="$RUNNER_TEMP/archives/${PLUGIN_ID}.tar.gz"
+            cp "$packed" "$PLUGIN_PATH/artifacts/$name"
           done
 
           echo "Artifacts created:"

@@ -6,13 +6,15 @@ path="${PLUGIN_PATH%/}"
 sdk=github.com/omniviewdev/plugin-sdk
 out="$RUNNER_TEMP/ov/ov$(go env GOEXE)"
 
-# The SDK's go.mod has replace lines, so `go run …/cmd/ov@version` refuses it: the release is built from a clone.
+# The SDK's go.mod has replace lines, so `go run …/cmd/ov@version` refuses it: the release is built in the module cache.
+# It is downloaded as a module, which the checksum database vouches for, whatever the runner's own settings are.
 newest() {
-  local tmp tag
+  local tmp tag dir
   tmp="$(mktemp -d)"
   tag="$(cd "$tmp" && go list -m -f '{{.Version}}' "$sdk@latest")"
-  git clone -q --depth 1 --branch "$tag" "https://$sdk" "$tmp/sdk"
-  go build -C "$tmp/sdk" -o "$out" ./cmd/ov
+  (cd "$tmp" && GOSUMDB=sum.golang.org GOPRIVATE= GONOSUMDB= go mod download "$sdk@$tag")
+  dir="$(cd "$tmp" && go list -m -f '{{.Dir}}' "$sdk@$tag")"
+  go build -C "$dir" -o "$out" ./cmd/ov
   echo "ov: the newest release, plugin-sdk $tag"
 }
 
@@ -20,8 +22,8 @@ pinned="$path/tools/ov/go.mod"
 if [ -f "$pinned" ]; then
   go build -C "$path/tools/ov" -o "$out" "$sdk/cmd/ov"
   help="$("$out" plugin check --help 2>&1 || true)"
-  if [[ "$help" != *--publish* ]]; then
-    echo "::warning file=${pinned#./}::tools/ov pins a plugin-sdk without \`ov plugin check\`; the newest release is used. Raise the pin."
+  if [[ "$help" != *--publish* || ($SOURCE_MAPS == true && "$help" != *--source-maps*) ]]; then
+    echo "::warning file=${pinned#./}::tools/ov pins a plugin-sdk whose ov cannot run this check; the newest release is used. Raise the pin."
     newest
   fi
 else

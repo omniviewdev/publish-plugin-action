@@ -86,12 +86,19 @@ file from the tagged commit, so commit the notes before you tag.
 request. It sends nothing anywhere and needs no secret.
 
 ```yaml
+on: pull_request
 permissions:
   contents: read
-steps:
-  - uses: actions/checkout@v4
-  - uses: omniviewdev/publish-plugin-action/check@main
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: omniviewdev/publish-plugin-action/check@main
 ```
+
+It runs the code of the pull request. Use `pull_request`, never
+`pull_request_target` with a checkout of the fork's code.
 
 It sets up Go, Node and pnpm as the plugin's files name them, and builds `ov`
 from the plugin's `tools/ov`, else from the newest plugin-sdk release. It runs
@@ -105,6 +112,10 @@ with `publish: true`, compiles its binaries and packs them with `ov plugin pack`
 A plugin with a finding of severity error is not published. The UI is in `ui/`.
 With `dry-run: true` it stops after packing and keeps the archives as an artifact
 of the run.
+
+An archive, which anyone who can install the plugin can read, holds
+`plugin.yaml`, `contract.json`, `README.md`, the licence and notice files, the
+icon, the built UI, a binary and the data files that `plugin.yaml` names.
 
 It takes `changelog-file` and `changelog` too. There `changelog-file` is relative
 to `plugin-path`. Its release notes check runs after the UI and binaries are

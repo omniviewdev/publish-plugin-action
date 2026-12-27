@@ -61,6 +61,7 @@ runs:
       shell: bash
       env:
         PLUGIN_PATH: ${{ inputs.path }}
+        SOURCE_MAPS: ${{ inputs.source-maps }}
       run: bash "$GITHUB_ACTION_PATH/ov.sh"
 
     - id: check

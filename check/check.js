@@ -9,6 +9,9 @@ const { relative, resolve, sep } = require('node:path');
 const env = process.env;
 const folder = env.PLUGIN_PATH || '.';
 const workspace = env.GITHUB_WORKSPACE || process.cwd();
+// ov runs the plugin's tests and build: they get nothing to ask GitHub for a token with. It is no wall inside one job,
+// but no program is handed one.
+const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('ACTIONS_ID_TOKEN_')));
 
 const data = (text) => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 const property = (text) => data(text).replace(/:/g, '%3A').replace(/,/g, '%2C');
@@ -26,7 +29,7 @@ function log(text) {
 }
 
 function ov(args) {
-  return spawnSync(env.OV, args, { encoding: 'utf8', maxBuffer: 64 << 20 });
+  return spawnSync(env.OV, args, { encoding: 'utf8', maxBuffer: 64 << 20, env: childEnv });
 }
 
 function parse(stdout) {
