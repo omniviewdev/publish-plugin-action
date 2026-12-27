@@ -67,6 +67,10 @@ on:
         description: 'Check, build and pack, keep the archives as an artifact of the run, and send nothing to the marketplace.'
         default: false
         type: boolean
+      runs-on:
+        description: 'Label of the runner of the job.'
+        default: 'ubuntu-latest'
+        type: string
     secrets:
       api-key:
         description: 'Omniview API key (omni_pk_...). Leave out to publish through a trusted workflow.'
@@ -75,7 +79,7 @@ on:
 jobs:
   build:
     name: Build and Publish
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     # No `permissions` here: the job has what the caller grants. Asking for
     # `id-token: write` would stop every caller that publishes with a key and
     # does not grant it. Without a key, the caller grants `contents: read` and
