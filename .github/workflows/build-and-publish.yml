@@ -93,7 +93,15 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          echo "clean=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          # `ov plugin pack` stamps whatever it is given into plugin.yaml.
+          version="${VERSION#v}"
+          number='(0|[1-9][0-9]*)' part='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^$number\\.$number\\.$number(-$part(\\.$part)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\$"
+          if ! [[ "$version" =~ $semver ]]; then
+            echo "::error::The version input is not a semantic version, such as 1.2.3 or 1.2.3-rc.1."
+            exit 1
+          fi
+          echo "clean=$version" >> "$GITHUB_OUTPUT"
 
       - name: Refuse a UI that the check does not read
         if: inputs.ui-path != ''

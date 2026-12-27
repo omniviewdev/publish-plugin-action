@@ -226,3 +226,54 @@ test('a pinned ov that cannot check a build with source maps is not used for one
   const has = ov(t, { 'tools/ov/go.mod': 'module x\n' }, '--publish --source-maps', 'true');
   assert.doesNotMatch(has.calls, /go mod download/);
 });
+
+// The script of a step of the publish workflow, run as the runner runs one.
+function step(t: TestContext, name: string, env: Record<string, string>, files: Record<string, string> = {}) {
+  const lines = readFileSync(resolve(process.cwd(), '.github/workflows/build-and-publish.yml'), 'utf8').split('\n');
+  const named = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  assert.ok(named >= 0, name);
+  const body: string[] = [];
+  for (let i = lines.findIndex((line, at) => at > named && line.trim() === 'run: |') + 1;
+    lines[i] === '' || lines[i]?.startsWith('          '); i++) body.push(lines[i].slice(10));
+  const dir = folder(t, { ...files, output: '' });
+  const run = spawnSync('bash', ['-e', '-c', body.join('\n')], { cwd: dir, encoding: 'utf8', env: {
+    PATH: process.env.PATH, GITHUB_OUTPUT: join(dir, 'output'), RUNNER_TEMP: join(dir, 'temp'), ...env,
+  } });
+  return { dir, status: run.status, stdout: run.stdout, output: readFileSync(join(dir, 'output'), 'utf8') };
+}
+
+test('a version that is no semantic version is refused before anything is built', (t) => {
+  for (const [given, clean] of [['v1.2.3', '1.2.3'], ['0.1.0-rc.1+build.05', '0.1.0-rc.1+build.05'],
+    ['10.0.0-alpha-1.0', '10.0.0-alpha-1.0']]) {
+    assert.equal(step(t, 'Strip version prefix', { VERSION: given }).output, `clean=${clean}\n`);
+  }
+  for (const given of ['not-a-version', '1.2', 'v01.2.3', '1.2.3-01', '1.2.3-', 'vv1.2.3', '1.2.3\nclean=9.9.9', '']) {
+    const run = step(t, 'Strip version prefix', { VERSION: given });
+    assert.notEqual(run.status, 0, given);
+    assert.equal(run.output, '', given);
+  }
+});
+
+// Runs the pack step with an ov that writes the archives named.
+function pack(t: TestContext, id: string, written: string[]) {
+  const ov = folder(t);
+  program(join(ov, 'ov'), `env > '${ov}/env'; while [ "$1" != --out ]; do shift; done
+mkdir -p "$2"; for name in ${written.join(' ')}; do echo "$name" > "$2/$name"; done`);
+  const run = step(t, 'Package artifacts', {
+    OV: join(ov, 'ov'), FOUND_ID: id, PLUGIN_ID: id, PLUGIN_PATH: '.', VERSION: '1.0.0', SOURCE_MAPS: 'false',
+    ARCHITECTURES: 'linux_amd64, darwin_arm64', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'secret',
+  });
+  assert.equal(run.status, 0, run.stdout);
+  assert.doesNotMatch(readFileSync(join(ov, 'env'), 'utf8'), /ACTIONS_ID_TOKEN_REQUEST/);
+  return (arch: string) => readFileSync(join(run.dir, 'artifacts', `${id}-${arch}.tar.gz`), 'utf8').trim();
+}
+
+test('the artifacts are named for each platform that is published', (t) => {
+  // A backend: one archive for each binary, and one for the system that packs, which is not published.
+  const backend = pack(t, 'notes', ['notes-linux_amd64.tar.gz', 'notes-darwin_arm64.tar.gz', 'notes-linux_arm64.tar.gz']);
+  assert.equal(backend('darwin_arm64'), 'notes-darwin_arm64.tar.gz');
+  // No backend: ov writes one archive, without a platform in its name.
+  const dataOnly = pack(t, 'data-only', ['data-only.tar.gz']);
+  assert.equal(dataOnly('linux_amd64'), 'data-only.tar.gz');
+  assert.equal(dataOnly('darwin_arm64'), 'data-only.tar.gz');
+});
