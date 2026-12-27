@@ -80,11 +80,35 @@ action removes a leading `v` from `version` but not from the path, so tag
 `v1.2.3` reads `release-notes/v1.2.3.md`. A tag-triggered workflow reads the
 file from the tagged commit, so commit the notes before you tag.
 
+## Check a plugin in CI
+
+`check` runs `ov plugin check` and shows each finding on its line of the pull
+request. It sends nothing anywhere and needs no secret.
+
+```yaml
+permissions:
+  contents: read
+steps:
+  - uses: actions/checkout@v4
+  - uses: omniviewdev/publish-plugin-action/check@main
+```
+
+It sets up Go, Node and pnpm as the plugin's files name them, and builds `ov`
+from the plugin's `tools/ov`, else from the newest plugin-sdk release. It runs
+the plugin's Go tests and UI tests. `path` is the folder of the plugin, and
+`publish: true` also fails for what would keep it from being published.
+
 ## Reusable workflow
 
-`.github/workflows/build-and-publish.yml` takes `changelog-file` and `changelog`
-too. There `changelog-file` is relative to `plugin-path`. Its release notes check
-runs after the UI and binaries are built and before anything is uploaded.
+`.github/workflows/build-and-publish.yml` checks the plugin as `check` does,
+with `publish: true`, compiles its binaries and packs them with `ov plugin pack`.
+A plugin with a finding of severity error is not published. The UI is in `ui/`.
+With `dry-run: true` it stops after packing and keeps the archives as an artifact
+of the run.
+
+It takes `changelog-file` and `changelog` too. There `changelog-file` is relative
+to `plugin-path`. Its release notes check runs after the UI and binaries are
+built and before anything is uploaded.
 
 To call it without a key, leave the `api-key` secret out and grant the calling
 job the two permissions. The trust then names this file as the called workflow,

@@ -4,12 +4,12 @@ on:
   workflow_call:
     inputs:
       pnpm-version:
-        description: 'pnpm version'
-        default: '10'
+        description: 'pnpm version. Empty reads packageManager of ui/package.json, else 10.'
+        default: ''
         type: string
       node-version:
-        description: 'Node.js version'
-        default: '20'
+        description: 'Node.js version. Empty reads .nvmrc, .node-version or engines of ui/package.json, else 24.'
+        default: ''
         type: string
       plugin-id:
         description: 'Plugin ID'
@@ -20,7 +20,7 @@ on:
         default: '.'
         type: string
       ui-path:
-        description: 'UI directory (empty = no UI)'
+        description: 'UI directory (empty = no UI). A UI must be in ui/.'
         default: './ui'
         type: string
       architectures:
@@ -63,6 +63,10 @@ on:
         description: "Audience of the GitHub OIDC token, used without the api-key secret. It must be the marketplace's own setting."
         default: 'https://mkt.omniview.dev'
         type: string
+      dry-run:
+        description: 'Check, build and pack, keep the archives as an artifact of the run, and send nothing to the marketplace.'
+        default: false
+        type: boolean
     secrets:
       api-key:
         description: 'Omniview API key (omni_pk_...). Leave out to publish through a trusted workflow.'
@@ -80,44 +84,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: ${{ inputs.plugin-path }}/go.mod
-
-      - name: Setup pnpm
-        if: inputs.ui-path != ''
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ inputs.pnpm-version }}
-
-      - name: Resolve UI path
-        if: inputs.ui-path != ''
-        id: ui
-        env:
-          PLUGIN_PATH: ${{ inputs.plugin-path }}
-          UI_PATH: ${{ inputs.ui-path }}
-        run: |
-          RAW="${PLUGIN_PATH}/${UI_PATH}"
-          # Normalize ././ → ./
-          CLEAN=$(echo "$RAW" | sed 's|^\./\./|./|')
-          echo "dir=${CLEAN}" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node.js
-        if: inputs.ui-path != ''
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ inputs.node-version }}
-          cache: pnpm
-          cache-dependency-path: ${{ steps.ui.outputs.dir }}/pnpm-lock.yaml
-
-      - name: Build UI
-        if: inputs.ui-path != ''
-        working-directory: ${{ steps.ui.outputs.dir }}
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run build
-
       - name: Strip version prefix
         id: version
         env:
@@ -125,15 +91,45 @@ jobs:
         run: |
           echo "clean=${VERSION#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Refuse a UI that the check does not read
+        if: inputs.ui-path != ''
+        env:
+          UI_PATH: ${{ inputs.ui-path }}
+        run: |
+          ui="${UI_PATH#./}"
+          if [ "${ui%/}" != ui ]; then
+            echo "::error::ui-path is not ./ui: ov builds the UI of a plugin in its ui/ folder."
+            exit 1
+          fi
+
+      # Sets up Go, Node and pnpm, runs the plugin's tests and builds its UI. It stops here, before the token is asked for.
+      - name: Check
+        id: check
+        uses: $/check
+        with:
+          path: ${{ inputs.plugin-path }}
+          publish: true
+          source-maps: ${{ inputs.publish-source }}
+          node-version: ${{ inputs.node-version }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+
       - name: Cross-compile Go binaries (parallel)
         working-directory: ${{ inputs.plugin-path }}
         env:
           ARCHITECTURES: ${{ inputs.architectures }}
           BUILD_VCS: ${{ inputs.publish-source }}
         run: |
+          if [ ! -f go.mod ]; then
+            echo "No go.mod: nothing to compile."
+            exit 0
+          fi
           IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
+          # `ov plugin pack` runs the binary of this system to ask what it serves, also when it is not published.
+          host="$(go env GOHOSTOS)_$(go env GOHOSTARCH)"
+          [[ ",${ARCHITECTURES// /}," == *",$host,"* ]] || ARCHS+=("$host")
           pids=()
           for target in "${ARCHS[@]}"; do
+            target="${target// /}"
             os="${target%%_*}"
             arch="${target#*_}"
             echo "Building for ${os}/${arch}..."
@@ -143,10 +139,9 @@ jobs:
               ext=".exe"
             fi
 
-            mkdir -p "dist/${target}/bin"
             GOOS="${os}" GOARCH="${arch}" CGO_ENABLED=0 \
               go build -trimpath -buildvcs="$BUILD_VCS" -ldflags="-s -w" \
-              -o "dist/${target}/bin/plugin${ext}" \
+              -o "$RUNNER_TEMP/binaries/${target}/plugin${ext}" \
               ./pkg &
             pids+=($!)
           done
@@ -158,32 +153,34 @@ jobs:
           echo "All builds completed"
 
       - name: Package artifacts
-        working-directory: ${{ inputs.plugin-path }}
         env:
-          ARCHITECTURES: ${{ inputs.architectures }}
+          OV: ${{ steps.check.outputs.ov }}
+          FOUND_ID: ${{ steps.check.outputs.id }}
           PLUGIN_ID: ${{ inputs.plugin-id }}
-          UI_PATH: ${{ inputs.ui-path }}
+          PLUGIN_PATH: ${{ inputs.plugin-path }}
+          VERSION: ${{ steps.version.outputs.clean }}
+          ARCHITECTURES: ${{ inputs.architectures }}
+          SOURCE_MAPS: ${{ inputs.publish-source }}
         run: |
-          mkdir -p artifacts
+          if [ "$FOUND_ID" != "$PLUGIN_ID" ]; then
+            echo "::error::The plugin-id input and the id in plugin.yaml differ."
+            exit 1
+          fi
+          args=(plugin pack --dir "$PLUGIN_PATH" --version "$VERSION" --out "$RUNNER_TEMP/archives")
+          [ ! -d "$RUNNER_TEMP/binaries" ] || args+=(--binaries "$RUNNER_TEMP/binaries")
+          [ "$SOURCE_MAPS" != true ] || args+=(--source-maps)
+          "$OV" "${args[@]}"
+
+          mkdir -p "$PLUGIN_PATH/artifacts"
           IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
           for target in "${ARCHS[@]}"; do
-            # Copy plugin.yaml
-            cp plugin.yaml "dist/${target}/"
-
-            # Copy UI build output if it exists
-            if [ -d "${UI_PATH}/dist/assets" ]; then
-              mkdir -p "dist/${target}/assets"
-              cp -r "${UI_PATH}/dist/assets/"* "dist/${target}/assets/"
-            fi
-
-            # Create tarball
-            tar czf "artifacts/${PLUGIN_ID}-${target}.tar.gz" \
-              -C "dist/${target}" .
+            cp "$RUNNER_TEMP/archives/${PLUGIN_ID}-${target// /}.tar.gz" "$PLUGIN_PATH/artifacts/"
           done
 
           echo "Artifacts created:"
-          ls -la artifacts/
+          ls -la "$PLUGIN_PATH/artifacts/"
 
+      # `ov plugin pack` refuses source maps. These it does not look for.
       - name: Check the archives publish no source
         if: ${{ !inputs.publish-source }}
         working-directory: ${{ inputs.plugin-path }}
@@ -196,11 +193,9 @@ jobs:
             root="$work/${name%.tar.gz}"
             mkdir "$root"
             tar xzf "$archive" -C "$root"
-            [ -z "$(find "$root" -iname '*.map')" ] || fail "$name holds a source map file"
             # Everything but the compiled binary is text that a reader can open as it is.
-            # A map stands at the end of a minifier's one line. Code that only names the comment has no data after it.
-            if grep -rqE "[/*][#@][[:space:]]+sourceMappingURL=[Dd][Aa][Tt][Aa]:[^[:space:],'\"]*,[A-Za-z0-9+/%]|sourcesContent" --exclude-dir=bin "$root"; then
-              fail "$name holds an inline source map or source content"
+            if grep -rq "sourcesContent" --exclude-dir=bin "$root"; then
+              fail "$name holds source content"
             fi
             # A built script has no comment of its own; one that does was published as written.
             if find "$root" -path '*/assets/*.js' -exec grep -lE '^[[:space:]]*//' {} + | grep -q .; then
@@ -215,7 +210,16 @@ jobs:
             exit 1
           fi
 
+      - name: Keep the archives of a dry run
+        if: inputs.dry-run
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-archives
+          path: ${{ inputs.plugin-path }}/artifacts/*.tar.gz
+          if-no-files-found: error
+
       - name: Submit to registry
+        if: ${{ !inputs.dry-run }}
         uses: omniviewdev/publish-plugin-action@main
         with:
           api-key: ${{ secrets.api-key }}

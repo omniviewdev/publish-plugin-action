@@ -1,0 +1,71 @@
+name: Check an Omniview plugin
+description: 'Run `ov plugin check` and show each finding on its line of the pull request. Nothing is sent anywhere.'
+inputs:
+  path:
+    description: Folder of the plugin, which holds plugin.yaml.
+    default: '.'
+  publish:
+    description: Fail also for what would keep the plugin from being published.
+    default: 'false'
+  source-maps:
+    description: The source maps of the build are to be published.
+    default: 'false'
+  node-version:
+    description: 'Node.js version. Empty reads .nvmrc, .node-version or engines of ui/package.json, else 24.'
+    default: ''
+  pnpm-version:
+    description: 'pnpm version. Empty reads packageManager of ui/package.json, else 10.'
+    default: ''
+outputs:
+  ov:
+    description: The ov that checked, for a later step that packs.
+    value: ${{ steps.ov.outputs.ov }}
+  id:
+    description: The id of the plugin, when its manifest loads.
+    value: ${{ steps.check.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        PLUGIN_PATH: ${{ inputs.path }}
+        NODE_VERSION: ${{ inputs.node-version }}
+        PNPM_VERSION: ${{ inputs.pnpm-version }}
+      run: bash "$GITHUB_ACTION_PATH/plan.sh"
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ steps.plan.outputs.go-file }}
+        go-version: ${{ steps.plan.outputs.go-version }}
+        cache-dependency-path: |
+          ${{ inputs.path }}/go.sum
+          ${{ inputs.path }}/tools/ov/go.sum
+
+    - if: steps.plan.outputs.ui == 'true'
+      uses: pnpm/action-setup@v4
+      with:
+        version: ${{ steps.plan.outputs.pnpm-version }}
+        package_json_file: ${{ steps.plan.outputs.pnpm-file }}
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ steps.plan.outputs.node-version }}
+        node-version-file: ${{ steps.plan.outputs.node-file }}
+        cache: ${{ steps.plan.outputs.lock != '' && 'pnpm' || '' }}
+        cache-dependency-path: ${{ steps.plan.outputs.lock }}
+
+    - id: ov
+      shell: bash
+      env:
+        PLUGIN_PATH: ${{ inputs.path }}
+      run: bash "$GITHUB_ACTION_PATH/ov.sh"
+
+    - id: check
+      shell: bash
+      env:
+        OV: ${{ steps.ov.outputs.ov }}
+        PLUGIN_PATH: ${{ inputs.path }}
+        PUBLISH: ${{ inputs.publish }}
+        SOURCE_MAPS: ${{ inputs.source-maps }}
+      run: node "$GITHUB_ACTION_PATH/check.js"
