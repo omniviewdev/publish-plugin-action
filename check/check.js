@@ -47,13 +47,14 @@ function place(finding) {
   return properties;
 }
 
+const verdictOf = (report) => (['pass', 'fail', 'unverified'].includes(report.verdict) ? report.verdict : 'unknown');
+
 function summarize(report, lines) {
   if (!env.GITHUB_STEP_SUMMARY) return;
   // A block is closed only by a fence at least as long as the one that opened it.
   const text = lines.join('\n').slice(0, 900_000);
   const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
-  const verdict = ['pass', 'fail', 'unverified'].includes(report.verdict) ? report.verdict : 'unknown';
-  appendFileSync(env.GITHUB_STEP_SUMMARY, `### ov plugin check: ${verdict}\n\n${fence}\n${text}\n${fence}\n`);
+  appendFileSync(env.GITHUB_STEP_SUMMARY, `### ov plugin check: ${verdictOf(report)}\n\n${fence}\n${text}\n${fence}\n`);
 }
 
 function main() {
@@ -93,6 +94,7 @@ function main() {
   if (status && !errors) {
     annotate('error', `A stage could not run. Not run: ${unrun.join('; ')}`, { title: 'ov plugin check' });
   }
+  lines.push(`${verdictOf(report)} (findings: ${report.findings.length}, errors: ${errors})`);
   // GitHub shows ten annotations of a level for a step; the log and the summary hold all of them.
   log(lines.join('\n'));
   summarize(report, lines);

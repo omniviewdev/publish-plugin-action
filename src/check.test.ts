@@ -98,6 +98,7 @@ test('warnings do not fail, and the id of the plugin is an output', (t) => {
   const run = check(t, report([{ stage: 'ui', rule: 'ui.no-admission', severity: 'warning', message: 'w' }]), 0,
     { PUBLISH: 'true' });
   assert.equal(run.status, 0);
+  assert.match(run.stdout, /^pass \(findings: 1, errors: 0\)$/m);
   assert.equal(run.output, 'id=notes\n');
   assert.deepEqual(run.args(), ['plugin', 'check', '--format', 'json', '--publish', '--', '.']);
 });
