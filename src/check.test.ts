@@ -185,7 +185,7 @@ function ov(t: TestContext, files: Record<string, string>, pinnedHelp: string, s
 case "$1" in
 env) exit 0 ;;
 list) case "$*" in *Dir*) echo '${dir}/module' ;; *) echo v9.9.9 ;; esac ;;
-mod) echo "sumdb=$GOSUMDB private=$GOPRIVATE nosumdb=$GONOSUMDB" >> '${dir}/calls' ;;
+mod) echo "goenv=$GOENV sumdb=$GOSUMDB private=$GOPRIVATE nosumdb=$GONOSUMDB" >> '${dir}/calls' ;;
 build) while [ "$1" != -o ]; do shift; done
   if grep -q 'go build -C ./tools/ov' <(tail -n 1 '${dir}/calls'); then help='${pinnedHelp}'; else help='--publish'; fi
   mkdir -p "$(dirname "$2")"; printf '#!/usr/bin/env bash\\necho "%s"\\n' "$help" > "$2"; chmod +x "$2" ;;
@@ -202,7 +202,7 @@ esac`);
 }
 
 // The release is taken as a module, which the checksum database vouches for, and not as a clone of a tag.
-const newest = /go mod download github\.com\/omniviewdev\/plugin-sdk@v9\.9\.9\nsumdb=sum\.golang\.org private= nosumdb=\n(.*\n)*go build -C .*\/module -o /;
+const newest = /go mod download github\.com\/omniviewdev\/plugin-sdk@v9\.9\.9\ngoenv=off sumdb=sum\.golang\.org private= nosumdb=\n(.*\n)*go build -C .*\/module -o /;
 
 test('ov is the one that tools/ov pins, else the newest release', (t) => {
   const pinned = ov(t, { 'tools/ov/go.mod': 'module x\n' }, '--publish');

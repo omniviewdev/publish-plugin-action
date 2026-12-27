@@ -10,9 +10,10 @@ out="$RUNNER_TEMP/ov/ov$(go env GOEXE)"
 # It is downloaded as a module, which the checksum database vouches for, whatever the runner's own settings are.
 newest() {
   local tmp tag dir
+  local -x GOENV=off GOSUMDB=sum.golang.org GOPRIVATE= GONOSUMDB=
   tmp="$(mktemp -d)"
   tag="$(cd "$tmp" && go list -m -f '{{.Version}}' "$sdk@latest")"
-  (cd "$tmp" && GOSUMDB=sum.golang.org GOPRIVATE= GONOSUMDB= go mod download "$sdk@$tag")
+  (cd "$tmp" && go mod download "$sdk@$tag")
   dir="$(cd "$tmp" && go list -m -f '{{.Dir}}' "$sdk@$tag")"
   go build -C "$dir" -o "$out" ./cmd/ov
   echo "ov: the newest release, plugin-sdk $tag"
