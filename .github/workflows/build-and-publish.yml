@@ -59,15 +59,23 @@ on:
         description: 'Publish source maps, script comments and the build commit. An archive is public to anyone who can install the plugin: leave false for a private repository.'
         default: false
         type: boolean
+      oidc-audience:
+        description: "Audience of the GitHub OIDC token, used without the api-key secret. It must be the marketplace's own setting."
+        default: 'https://mkt.omniview.dev'
+        type: string
     secrets:
       api-key:
-        description: 'Omniview API key (omni_pk_...)'
-        required: true
+        description: 'Omniview API key (omni_pk_...). Leave out to publish through a trusted workflow.'
+        required: false
 
 jobs:
   build:
     name: Build and Publish
     runs-on: ubuntu-latest
+    # No `permissions` here: the job has what the caller grants. Asking for
+    # `id-token: write` would stop every caller that publishes with a key and
+    # does not grant it. Without a key, the caller grants `contents: read` and
+    # `id-token: write`.
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -211,6 +219,7 @@ jobs:
         uses: omniviewdev/publish-plugin-action@main
         with:
           api-key: ${{ secrets.api-key }}
+          oidc-audience: ${{ inputs.oidc-audience }}
           api-url: ${{ inputs.api-url }}
           publisher-slug: ${{ inputs.publisher-slug }}
           plugin-id: ${{ inputs.plugin-id }}

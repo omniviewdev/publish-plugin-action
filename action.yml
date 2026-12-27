@@ -2,8 +2,12 @@ name: 'Publish to Omniview Marketplace'
 description: 'Build, upload, and submit a plugin version to the Omniview Marketplace'
 inputs:
   api-key:
-    description: 'Omniview API key (omni_pk_...)'
-    required: true
+    description: 'Omniview API key (omni_pk_...). Leave empty to publish through a trusted workflow: the job needs `permissions: id-token: write`.'
+    required: false
+    default: ''
+  oidc-audience:
+    description: "Audience of the GitHub OIDC token, used without api-key. It must be the marketplace's own setting, also when api-url is another address."
+    default: 'https://mkt.omniview.dev'
   api-url:
     description: 'Marketplace API URL'
     default: 'https://mkt.omniview.dev'
