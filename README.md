@@ -87,7 +87,7 @@ change. For that, write the notes with `omniview-changes` (part of
 `@omniviewdev/vite-plugin`), and send what it prints beside the Markdown:
 
 ```yaml
-- run: npx omniview-changes document "${GITHUB_REF_NAME#v}" > release.json
+- run: npx --no-install omniview-changes document "${GITHUB_REF_NAME#v}" > release.json
 - uses: omniviewdev/publish-plugin-action@main
   with:
     # ... as above
