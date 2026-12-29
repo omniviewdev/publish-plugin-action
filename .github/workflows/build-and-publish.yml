@@ -55,6 +55,10 @@ on:
         description: 'Markdown file with the release notes, relative to plugin-path. Cannot be combined with changelog.'
         default: ''
         type: string
+      release-data:
+        description: 'Send the release as data too, written from .changes/ in the root of the repository by the @omniviewdev/vite-plugin that the UI has installed. Omniview draws it in place of the changelog.'
+        default: false
+        type: boolean
       publish-source:
         description: 'Publish source maps, script comments and the build commit. An archive is public to anyone who can install the plugin: leave false for a private repository.'
         default: false
@@ -215,6 +219,25 @@ jobs:
             exit 1
           fi
 
+      - name: Write the release as data
+        if: inputs.release-data
+        id: release
+        working-directory: ${{ inputs.plugin-path }}
+        env:
+          UI_PATH: ${{ inputs.ui-path }}
+          VERSION: ${{ steps.version.outputs.clean }}
+        run: |
+          COMMANDS="${UI_PATH:-.}/node_modules/@omniviewdev/vite-plugin/changes/cli.mjs"
+          if [ ! -f "$COMMANDS" ]; then
+            echo "::error::release-data needs a version of @omniviewdev/vite-plugin that has the change commands: $COMMANDS is not there."
+            exit 1
+          fi
+          node "$COMMANDS" document "$VERSION" > "$RUNNER_TEMP/release.json"
+          # Nothing where the notes of this version were written by hand: then they are all there is.
+          if [ -s "$RUNNER_TEMP/release.json" ]; then
+            echo "file=$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@main
         with:
@@ -228,5 +251,6 @@ jobs:
           max-ide-version: ${{ inputs.max-ide-version }}
           changelog: ${{ inputs.changelog }}
           changelog-file: ${{ inputs.changelog-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.changelog-file) || '' }}
+          release-file: ${{ steps.release.outputs.file }}
           artifact-path: ${{ inputs.plugin-path }}/artifacts
           architectures: ${{ inputs.architectures }}

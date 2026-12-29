@@ -8,19 +8,42 @@ import { releaseNotesProblem, releaseNotesReason, releaseNotesRequired } from '.
 import { uploadArtifacts } from './upload';
 import { pollForApproval } from './poll';
 
+function readText(input: string, file: string): string {
+  try {
+    // Fail on invalid UTF-8 instead of publishing replacement characters.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+  } catch (error) {
+    throw new Error(`cannot read ${input}: ${(error as Error).message}`);
+  }
+}
+
 // Returns '' when the release has no notes. File content is returned untrimmed.
 function readChangelog(file: string): string {
   const text = core.getInput('changelog');
   if (!file) return text;
   if (text) throw new Error('set changelog or changelog-file, not both');
-  let notes: string;
-  try {
-    // Fail on invalid UTF-8 instead of publishing replacement characters.
-    notes = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
-  } catch (error) {
-    throw new Error(`cannot read changelog-file: ${(error as Error).message}`);
+  return readText('changelog-file', file);
+}
+
+// The server checks what is in it. Here it only has to be one release, of this version or of the one it is a candidate of.
+function readRelease(file: string, version: string): string {
+  if (!file) return '';
+  const text = readText('release-file', file).trim();
+  // What `document` prints of a version whose notes were written by hand.
+  if (!text) {
+    core.info(`release-file ${file} is empty: only the changelog is sent.`);
+    return '';
   }
-  return notes;
+  let named: unknown;
+  try {
+    named = (JSON.parse(text) as { version?: unknown } | null)?.version;
+  } catch {
+    throw new Error(`release-file is not JSON: ${file}`);
+  }
+  if (named !== version && named !== version.split('-')[0]) {
+    throw new Error(`release-file ${file} is of version ${oneLine(String(named))}, not ${version}`);
+  }
+  return text;
 }
 
 // The API key when one is set, else a token for this run alone.
@@ -78,6 +101,7 @@ async function run(): Promise<void> {
     if (changelogFile && !changelog.trim()) {
       throw new Error(`changelog-file is blank: ${changelogFile}`);
     }
+    const release = readRelease(core.getInput('release-file'), version);
     const artifactPath = core.getInput('artifact-path', { required: true });
     const architectures = core
       .getInput('architectures', { required: true })
@@ -102,7 +126,7 @@ async function run(): Promise<void> {
     // Step 1: Create submission
     core.info(`Creating submission for ${pluginId}@${version}...`);
     const submission = await api.createSubmission({
-      publisherSlug, pluginId, version, channel, changelog, minIdeVersion, maxIdeVersion,
+      publisherSlug, pluginId, version, channel, changelog, release, minIdeVersion, maxIdeVersion,
     });
     const submissionId = submission.id;
     core.setOutput('submission-id', submissionId);

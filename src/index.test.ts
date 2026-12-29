@@ -159,7 +159,27 @@ for (const [name, refusal, shown] of [
   });
 }
 
+test('sends the changelog alone where the release has no data', async () => {
+  const { requests } = await runAction(
+    { changelog: 'Fix', 'release-file': 'release.json' }, { files: { 'release.json': '\n' } });
+  assert.equal(requests[0].changelog, 'Fix');
+  assert.equal('release_document' in requests[0], false);
+});
+
+test('sends the release as data, also for a candidate of it', async () => {
+  const data = '{"schema":"omniview.release/v1","version":"1.2.3","changes":[]}';
+  for (const version of ['v1.2.3', '1.2.3-rc.1']) {
+    const { requests } = await runAction(
+      { version, changelog: 'Fix', 'release-file': 'release.json' }, { files: { 'release.json': `${data}\n` } });
+    assert.equal(requests[0].release_document, data);
+  }
+});
+
 for (const [name, inputs, files, message] of [
+  ['a release of another version', { changelog: 'Fix', 'release-file': 'r.json' }, { 'r.json': '{"version":"1.2.2"}' }, /r\.json is of version 1\.2\.2, not 1\.2\.3/],
+  ['a release that is null', { changelog: 'Fix', 'release-file': 'r.json' }, { 'r.json': 'null' }, /is of version undefined/],
+  ['a release that is no JSON', { changelog: 'Fix', 'release-file': 'r.json' }, { 'r.json': '# Notes' }, /release-file is not JSON: r\.json/],
+  ['a missing release', { changelog: 'Fix', 'release-file': 'r.json' }, {}, /cannot read release-file.*ENOENT/],
   ['both inputs', { changelog: 'text', 'changelog-file': 'NOTES.md' }, { 'NOTES.md': 'file' }, /not both/],
   ['a missing file', { 'changelog-file': 'NOTES.md' }, {}, /cannot read changelog-file.*ENOENT/],
   ['a directory', { 'changelog-file': '.' }, {}, /cannot read changelog-file.*EISDIR/],
