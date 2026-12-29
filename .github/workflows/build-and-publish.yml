@@ -221,13 +221,17 @@ jobs:
 
       - name: Write the release as data
         if: inputs.release-data
+        working-directory: ${{ inputs.plugin-path }}
         env:
-          UI: ${{ steps.ui.outputs.dir }}
-          PLUGIN_PATH: ${{ inputs.plugin-path }}
+          UI_PATH: ${{ inputs.ui-path }}
           VERSION: ${{ steps.version.outputs.clean }}
         run: |
-          node "$UI/node_modules/@omniviewdev/vite-plugin/changes/cli.mjs" document "$VERSION" --root "$PLUGIN_PATH" \
-            > "$RUNNER_TEMP/release.json"
+          COMMANDS="${UI_PATH:-.}/node_modules/@omniviewdev/vite-plugin/changes/cli.mjs"
+          if [ ! -f "$COMMANDS" ]; then
+            echo "::error::release-data needs a version of @omniviewdev/vite-plugin that has the change commands: $COMMANDS is not there."
+            exit 1
+          fi
+          node "$COMMANDS" document "$VERSION" > "$RUNNER_TEMP/release.json"
 
       - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@main
