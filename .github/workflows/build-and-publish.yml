@@ -56,7 +56,7 @@ on:
         default: ''
         type: string
       release-data:
-        description: 'Send the release as data too, written from .changes/ of plugin-path by the @omniviewdev/vite-plugin that the UI has installed. Omniview draws it in place of the changelog.'
+        description: 'Send the release as data too, written from .changes/ in the root of the repository by the @omniviewdev/vite-plugin that the UI has installed. Omniview draws it in place of the changelog.'
         default: false
         type: boolean
       publish-source:
@@ -221,6 +221,7 @@ jobs:
 
       - name: Write the release as data
         if: inputs.release-data
+        id: release
         working-directory: ${{ inputs.plugin-path }}
         env:
           UI_PATH: ${{ inputs.ui-path }}
@@ -232,6 +233,10 @@ jobs:
             exit 1
           fi
           node "$COMMANDS" document "$VERSION" > "$RUNNER_TEMP/release.json"
+          # Nothing where the notes of this version were written by hand: then they are all there is.
+          if [ -s "$RUNNER_TEMP/release.json" ]; then
+            echo "file=$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@main
@@ -246,6 +251,6 @@ jobs:
           max-ide-version: ${{ inputs.max-ide-version }}
           changelog: ${{ inputs.changelog }}
           changelog-file: ${{ inputs.changelog-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.changelog-file) || '' }}
-          release-file: ${{ inputs.release-data && format('{0}/release.json', runner.temp) || '' }}
+          release-file: ${{ steps.release.outputs.file }}
           artifact-path: ${{ inputs.plugin-path }}/artifacts
           architectures: ${{ inputs.architectures }}
