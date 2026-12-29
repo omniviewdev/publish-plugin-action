@@ -83,11 +83,12 @@ file from the tagged commit, so commit the notes before you tag.
 ### The release as data
 
 Omniview draws a release as it draws its own: by area, with the kind of each
-change. For that, write the notes with `omniview-changes` (part of
-`@omniviewdev/vite-plugin`), and send what it prints beside the Markdown:
+change. For that, write the notes with the commands of `@omniviewdev/vite-plugin`
+(`docs/plugins/changes.md` of Omniview), and send what `document` prints beside
+the Markdown. In a job that has the interface's packages installed:
 
 ```yaml
-- run: npx --no-install omniview-changes document "${GITHUB_REF_NAME#v}" > release.json
+- run: node ui/node_modules/@omniviewdev/vite-plugin/changes/cli.mjs document "${GITHUB_REF_NAME#v}" > release.json
 - uses: omniviewdev/publish-plugin-action@main
   with:
     # ... as above
@@ -96,6 +97,8 @@ change. For that, write the notes with `omniview-changes` (part of
 
 An edit of the changelog in the marketplace removes the data, and Omniview shows
 the corrected Markdown.
+
+The reusable workflow does both steps with `release-data: true`.
 
 ## Reusable workflow
 

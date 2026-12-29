@@ -55,10 +55,10 @@ on:
         description: 'Markdown file with the release notes, relative to plugin-path. Cannot be combined with changelog.'
         default: ''
         type: string
-      release-file:
-        description: 'The release as data (JSON of `omniview-changes document`), relative to plugin-path.'
-        default: ''
-        type: string
+      release-data:
+        description: 'Send the release as data too, written from .changes/ of plugin-path by the @omniviewdev/vite-plugin that the UI has installed. Omniview draws it in place of the changelog.'
+        default: false
+        type: boolean
       publish-source:
         description: 'Publish source maps, script comments and the build commit. An archive is public to anyone who can install the plugin: leave false for a private repository.'
         default: false
@@ -219,6 +219,16 @@ jobs:
             exit 1
           fi
 
+      - name: Write the release as data
+        if: inputs.release-data
+        env:
+          UI: ${{ steps.ui.outputs.dir }}
+          PLUGIN_PATH: ${{ inputs.plugin-path }}
+          VERSION: ${{ steps.version.outputs.clean }}
+        run: |
+          node "$UI/node_modules/@omniviewdev/vite-plugin/changes/cli.mjs" document "$VERSION" --root "$PLUGIN_PATH" \
+            > "$RUNNER_TEMP/release.json"
+
       - name: Submit to registry
         uses: omniviewdev/publish-plugin-action@main
         with:
@@ -232,6 +242,6 @@ jobs:
           max-ide-version: ${{ inputs.max-ide-version }}
           changelog: ${{ inputs.changelog }}
           changelog-file: ${{ inputs.changelog-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.changelog-file) || '' }}
-          release-file: ${{ inputs.release-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.release-file) || '' }}
+          release-file: ${{ inputs.release-data && format('{0}/release.json', runner.temp) || '' }}
           artifact-path: ${{ inputs.plugin-path }}/artifacts
           architectures: ${{ inputs.architectures }}
