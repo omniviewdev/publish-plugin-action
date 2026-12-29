@@ -29,6 +29,11 @@ function readChangelog(file: string): string {
 function readRelease(file: string, version: string): string {
   if (!file) return '';
   const text = readText('release-file', file).trim();
+  // What `document` prints of a version whose notes were written by hand.
+  if (!text) {
+    core.info(`release-file ${file} is empty: only the changelog is sent.`);
+    return '';
+  }
   let named: unknown;
   try {
     named = (JSON.parse(text) as { version?: unknown } | null)?.version;

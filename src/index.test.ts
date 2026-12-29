@@ -159,6 +159,13 @@ for (const [name, refusal, shown] of [
   });
 }
 
+test('sends the changelog alone where the release has no data', async () => {
+  const { requests } = await runAction(
+    { changelog: 'Fix', 'release-file': 'release.json' }, { files: { 'release.json': '\n' } });
+  assert.equal(requests[0].changelog, 'Fix');
+  assert.equal('release_document' in requests[0], false);
+});
+
 test('sends the release as data, also for a candidate of it', async () => {
   const data = '{"schema":"omniview.release/v1","version":"1.2.3","changes":[]}';
   for (const version of ['v1.2.3', '1.2.3-rc.1']) {
