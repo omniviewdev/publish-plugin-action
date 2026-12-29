@@ -80,6 +80,23 @@ action removes a leading `v` from `version` but not from the path, so tag
 `v1.2.3` reads `release-notes/v1.2.3.md`. A tag-triggered workflow reads the
 file from the tagged commit, so commit the notes before you tag.
 
+### The release as data
+
+Omniview draws a release as it draws its own: by area, with the kind of each
+change. For that, write the notes with `omniview-changes` (part of
+`@omniviewdev/vite-plugin`), and send what it prints beside the Markdown:
+
+```yaml
+- run: npx omniview-changes document "${GITHUB_REF_NAME#v}" > release.json
+- uses: omniviewdev/publish-plugin-action@main
+  with:
+    # ... as above
+    release-file: release.json
+```
+
+An edit of the changelog in the marketplace removes the data, and Omniview shows
+the corrected Markdown.
+
 ## Reusable workflow
 
 `.github/workflows/build-and-publish.yml` takes `changelog-file` and `changelog`

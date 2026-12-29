@@ -64,6 +64,7 @@ export class MarketplaceAPI {
     version,
     channel,
     changelog,
+    release,
     minIdeVersion,
     maxIdeVersion,
   }: {
@@ -72,12 +73,14 @@ export class MarketplaceAPI {
     version: string;
     channel?: string;
     changelog?: string;
+    release?: string;
     minIdeVersion?: string;
     maxIdeVersion?: string;
   }): Promise<{ id: string }> {
     // Fields an older server could silently drop: each one sent must come back unchanged.
     const fields: [input: string, field: string, value: string | undefined][] = [
       ['changelog', 'changelog', changelog],
+      ['release-file', 'release_document', release],
       ['min-ide-version', 'min_ide_version', minIdeVersion],
       ['max-ide-version', 'max_ide_version', maxIdeVersion],
     ];

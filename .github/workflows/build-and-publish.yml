@@ -55,6 +55,10 @@ on:
         description: 'Markdown file with the release notes, relative to plugin-path. Cannot be combined with changelog.'
         default: ''
         type: string
+      release-file:
+        description: 'The release as data (JSON of `omniview-changes document`), relative to plugin-path.'
+        default: ''
+        type: string
       publish-source:
         description: 'Publish source maps, script comments and the build commit. An archive is public to anyone who can install the plugin: leave false for a private repository.'
         default: false
@@ -228,5 +232,6 @@ jobs:
           max-ide-version: ${{ inputs.max-ide-version }}
           changelog: ${{ inputs.changelog }}
           changelog-file: ${{ inputs.changelog-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.changelog-file) || '' }}
+          release-file: ${{ inputs.release-file != '' && format('{0}/{1}', inputs.plugin-path, inputs.release-file) || '' }}
           artifact-path: ${{ inputs.plugin-path }}/artifacts
           architectures: ${{ inputs.architectures }}
