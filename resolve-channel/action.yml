@@ -8,7 +8,7 @@ inputs:
     description: Channel index URL
     required: true
   compute-version:
-    description: Compute the version from reachable stable tags
+    description: Compute the version from the highest stable vX.Y.Z tag of the repository; needs fetch-depth 0
     default: 'true'
 outputs:
   enabled:

@@ -26,9 +26,15 @@ if [[ $active != true ]]; then
 fi
 version=
 if [[ $COMPUTE_VERSION == true ]]; then
-  tag=$(git tag --merged HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+  if [[ $(git rev-parse --is-shallow-repository) != false ]]; then
+    echo '::error::a shallow clone lacks tags: check out with fetch-depth: 0'
+    exit 1
+  fi
+  # Every stable tag, reachable from HEAD or not: a patch tagged on a release branch is not, and builds numbered
+  # below it would never pass it.
+  tag=$(git tag --list | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
   if [[ -z $tag ]]; then
-    echo '::error::no stable vX.Y.Z tag reachable from HEAD'
+    echo '::error::no stable vX.Y.Z tag in the repository'
     exit 1
   fi
   IFS=. read -r major minor patch <<< "${tag#v}"
